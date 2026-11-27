@@ -20,4 +20,5 @@ Write-Host ""
 Write-Host "ENDEREÇO DO APP (use no celular com o Tailscale ligado):" -ForegroundColor Yellow
 Write-Host "   https://$nome" -ForegroundColor Yellow
 Set-Content -Path (Join-Path (Split-Path -Parent $PSScriptRoot) "ENDERECO-DO-APP.txt") -Value "https://$nome"
+& (Join-Path $PSScriptRoot "gerar-arquivos-celular.ps1") -Endereco "https://$nome"
 Read-Host "Enter para fechar"

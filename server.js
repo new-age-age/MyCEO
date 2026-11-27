@@ -51,7 +51,7 @@ app.use(auth.middleware);
 // Painel de ferramentas (antes ficava ANTES da senha = aberto sem login; agora protegido)
 painelFerramentas(app);
 
-app.use(express.static(path.join(__dirname, "public")));
+app.use(express.static(path.join(__dirname, "public"), { setHeaders: (res, p) => { if (p.endsWith(".mobileconfig")) res.setHeader("Content-Type", "application/x-apple-aspen-config"); } }));
 
 // ---------- Helpers ----------
 function loadAgents() { return JSON.parse(fs.readFileSync(AGENTS_FILE, "utf8")); }

@@ -15,3 +15,6 @@ app-android/android/build/
 *.apk
 ENDERECO-DO-APP.txt
 models-download.log
+public/baixar/*.apk
+public/baixar/*.mobileconfig
+JaysCo-iPhone.mobileconfig
