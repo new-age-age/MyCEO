@@ -30,6 +30,7 @@ async function boot() {
   if (r.status === 401) { window.location.href = "/login.html"; return; }
   agents = await r.json();
   agents.forEach(a => (histories[a.id] = histories[a.id] || []));
+  await loadGestorHistory();
   activeId = agents[0]?.id || null;
   renderSidebar();
   renderSelect();
@@ -42,6 +43,16 @@ async function boot() {
 boot();
 
 function agent(id) { return agents.find(a => a.id === id); }
+
+// Histórico do Gestor vem do servidor (memória única: voz + texto, qualquer aparelho)
+async function loadGestorHistory() {
+  try {
+    const r = await fetch("/api/gestor/historico?limite=60");
+    if (!r.ok) return;
+    const msgs = await r.json();
+    histories["gestor"] = msgs.filter(m => m.papel !== "evento").map(m => ({ role: m.papel === "user" ? "user" : "assistant", content: m.texto.replace(/\n\[ações: [^\]]*\]$/, "") }));
+  } catch {}
+}
 
 // ---------- Sidebar ----------
 function renderSidebar() {
@@ -183,7 +194,34 @@ $("composer").addEventListener("submit", async e => {
   if (!liveEl.lastChild || liveEl.lastChild.nodeType !== 3) liveEl.appendChild(document.createTextNode(""));
 
   try {
-    if (a.engine === "claude-cli") {
+    if (a.id === "gestor") {
+      // -------- Gestor: cérebro central (memória, competências, ferramentas) --------
+      const resp = await fetch("/api/gestor/chat", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ texto: filePath ? `${text}\n[arquivo anexado no PC: ${filePath}]` : text })
+      });
+      if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || "Erro " + resp.status);
+      const reader = resp.body.getReader();
+      const dec = new TextDecoder();
+      let buffer = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += dec.decode(value, { stream: true });
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop();
+        for (const p of parts) {
+          if (!p.startsWith("data: ")) continue;
+          try {
+            const ev = JSON.parse(p.slice(6));
+            if (ev.type === "delta") append(ev.text);
+            else if (ev.type === "state" && ev.state === "executando") statusMap[a.id] = { state: "working", task: "executando: " + ev.info };
+            else if (ev.type === "error") append("\n⚠ " + ev.error);
+          } catch {}
+        }
+      }
+    } else if (a.engine === "claude-cli") {
       // -------- Motor Claude Code (Analista de Vídeo) --------
       const resp = await fetch("/api/task", {
         method: "POST",

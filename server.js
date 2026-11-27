@@ -28,50 +28,28 @@ fs.mkdirSync(WORKSPACE, { recursive: true });
 fs.mkdirSync(AVATARS_DIR, { recursive: true });
 
 const app = express();
-painelFerramentas(app);
 app.use(express.json({ limit: "5mb" }));
 
 // ============================================================
-// SENHA DE ACESSO — protege o app quando exposto na internet.
-// Muda a senha no config.json (campo "senha"). Se ficar vazio, o app
+// SENHA DE ACESSO + DISPOSITIVOS (gestor/auth.js)
+// A senha do config.json autoriza um aparelho novo; cada aparelho recebe um
+// token próprio (revogável na aba Segurança). Se "senha" ficar vazio, o app
 // funciona sem senha (só recomendável em localhost).
 // ============================================================
 import crypto from "crypto";
+import { createAuth } from "./gestor/auth.js";
+import { mountGestor } from "./gestor/index.js";
 const SENHA = (CONFIG.senha || "").trim();
-// token derivado da senha (o cookie guarda isso, não a senha em si)
+// token antigo (cookie de antes do Gestor) — aceito uma vez e convertido em token de dispositivo
 const TOKEN = SENHA ? crypto.createHash("sha256").update("jays::" + SENHA).digest("hex") : "";
+const auth = createAuth({ senha: SENHA, legacyToken: TOKEN });
 
-function parseCookies(req) {
-  const out = {};
-  (req.headers.cookie || "").split(";").forEach(c => {
-    const i = c.indexOf("=");
-    if (i > -1) out[c.slice(0, i).trim()] = decodeURIComponent(c.slice(i + 1).trim());
-  });
-  return out;
-}
-
-// Rota de login (não protegida)
-app.post("/api/login", (req, res) => {
-  if (!SENHA) return res.json({ ok: true });
-  if ((req.body?.senha || "").trim() === SENHA) {
-    // cookie válido por 30 dias; SameSite=Lax funciona bem via túnel HTTPS
-    res.setHeader("Set-Cookie", `jays_auth=${TOKEN}; Path=/; Max-Age=${60 * 60 * 24 * 30}; SameSite=Lax`);
-    return res.json({ ok: true });
-  }
-  res.status(401).json({ error: "Senha incorreta" });
-});
-
-// Guarda: tudo abaixo exige estar logado (exceto a tela de login e o próprio /api/login)
-app.use((req, res, next) => {
-  if (!SENHA) return next(); // sem senha configurada
-  if (req.path === "/login.html" || req.path === "/api/login") return next();
-  const ok = parseCookies(req).jays_auth === TOKEN;
-  if (ok) return next();
-  // chamada de API → 401; navegador pedindo página → manda pro login
-  if (req.path.startsWith("/api/")) return res.status(401).json({ error: "Não autorizado" });
-  if (req.method === "GET" && req.accepts("html")) return res.redirect("/login.html");
-  return res.status(401).json({ error: "Não autorizado" });
-});
+app.post("/api/login", auth.loginRoute);
+app.post("/api/logout", auth.logout);
+// Guarda: tudo abaixo exige aparelho autorizado (exceto login, manifesto, ícones e service worker)
+app.use(auth.middleware);
+// Painel de ferramentas (antes ficava ANTES da senha = aberto sem login; agora protegido)
+painelFerramentas(app);
 
 app.use(express.static(path.join(__dirname, "public")));
 
@@ -367,10 +345,28 @@ app.post("/api/task", (req, res) => {
 
 // ---------- Start ----------
 for (const a of loadAgents()) setStatus(a.id, "idle");
-app.listen(CONFIG.port, "0.0.0.0", () => {
-  console.log(`\n  Jay's Co., Ltd. rodando em  http://localhost:${CONFIG.port}`);
+// Por padrão escuta só no próprio PC (127.0.0.1). O celular chega pelo Tailscale
+// (tailscale serve → HTTPS dentro da sua rede privada). Para liberar na rede local,
+// defina "host": "0.0.0.0" no config.json.
+const HOST = CONFIG.host || "127.0.0.1";
+const PORT = Number(process.env.JAYS_PORT) || CONFIG.port;
+const server = app.listen(PORT, HOST, () => {
+  console.log(`\n  Jay's Co., Ltd. rodando em  http://localhost:${PORT}`);
   console.log(`  Proxy: ${CONFIG.baseUrl}  |  Modelo: ${CONFIG.model}`);
   console.log(`  Claude CLI: ${CONFIG.claudeCommand} (Analista de Vídeo)`);
-  console.log(SENHA ? `  🔒 Senha de acesso ATIVADA` : `  ⚠ Sem senha (defina "senha" no config.json antes de expor na internet)`);
+  console.log(SENHA ? `  🔒 Senha de acesso ATIVADA (tokens por aparelho)` : `  ⚠ Sem senha (defina "senha" no config.json antes de expor na internet)`);
+  console.log(`  Escutando em ${HOST}:${PORT}`);
   console.log("");
 });
+mountGestor(app, server, { config: CONFIG, auth });
+
+// Encerramento seguro: fecha conexões e deixa tarefas em estado recuperável
+function encerrar(sig) {
+  console.log("  Encerrando (" + sig + ")...");
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 4000).unref();
+}
+process.on("SIGINT", () => encerrar("SIGINT"));
+process.on("SIGTERM", () => encerrar("SIGTERM"));
+process.on("uncaughtException", e => { console.error("  [erro não tratado]", e); });
+process.on("unhandledRejection", e => { console.error("  [promessa rejeitada]", e); });

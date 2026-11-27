@@ -2,12 +2,20 @@
 <html lang="pt-BR">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <meta name="theme-color" content="#0b1220" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Jay's Co." />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/icons/icon-180.png" />
+<link rel="icon" type="image/png" href="/icons/icon-192.png" />
 <title>Jay's Co., Ltd.</title>
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="style.css?v=4" />
+<link rel="stylesheet" href="gestor.css?v=1" />
 </head>
 <body>
 
@@ -19,8 +27,10 @@
     <span class="brand-name">Jay's Co., Ltd.</span>
   </div>
   <nav class="tabs">
-    <button class="tab active" data-view="chat">Chat</button>
+    <button class="tab active" data-view="home">Início</button>
+    <button class="tab" data-view="chat">Chat</button>
     <button class="tab" data-view="office">Escritório</button>
+    <button class="tab" data-view="painel">Painel</button>
   </nav>
   <div class="top-right">
     <img class="me-avatar" src="/avatars/gestor.jpg" alt="" />
@@ -37,8 +47,44 @@
   </aside>
   <div class="side-backdrop" id="sideBackdrop" hidden style="display:none"></div>
 
+  <!-- ==================== VIEW: INÍCIO (Gestor por voz) ==================== -->
+  <main class="view view-home active" id="view-home">
+    <div class="home">
+      <div class="home-ind">
+        <span class="ind" id="indPc"><i></i><b>Computador</b></span>
+        <span class="ind" id="indGestor"><i></i><b>Gestor</b></span>
+        <button class="ind ind-btn" id="btnNotif" title="Avisos" hidden>🔔<span id="notifCount"></span></button>
+      </div>
+      <h1 class="home-title">Jay's Co., Ltd.</h1>
+      <p class="home-sub" id="homeSub">Seu Gestor está pronto para conversar.</p>
+
+      <div class="orb-wrap">
+        <button class="orb" id="btnStart" aria-label="Iniciar conversa com o Gestor">
+          <span class="orb-ring"></span><span class="orb-ring r2"></span>
+          <span class="orb-label" id="orbLabel">START</span>
+        </button>
+      </div>
+      <div class="voice-state" id="voiceState">&nbsp;</div>
+
+      <div class="live" id="live">
+        <div class="live-user" id="liveUser"></div>
+        <div class="live-bot" id="liveBot"></div>
+        <div class="live-skills" id="liveSkills"></div>
+      </div>
+
+      <div class="approvals" id="approvals"></div>
+
+      <form class="home-text" id="homeText" autocomplete="off">
+        <input id="homeInput" placeholder="Ou digite para o Gestor..." />
+        <button type="submit" aria-label="Enviar">➤</button>
+      </form>
+      <button class="btn-emerg" id="btnEmerg" title="Parar tudo (emergência)">⛔ Parar tudo</button>
+      <p class="home-metrics" id="homeMetrics"></p>
+    </div>
+  </main>
+
   <!-- ==================== VIEW: CHAT ==================== -->
-  <main class="view view-chat active" id="view-chat">
+  <main class="view view-chat" id="view-chat">
     <div class="chat-header glow-card">
       <div class="ch-left">
         <img class="ch-avatar" id="chAvatar" src="/avatars/gestor.jpg" alt="" />
@@ -85,6 +131,20 @@
         <div class="activity-cards" id="activityCards"></div>
       </aside>
     </div>
+  </main>
+  <!-- ==================== VIEW: PAINEL DO GESTOR ==================== -->
+  <main class="view view-painel" id="view-painel">
+    <nav class="ptabs" id="ptabs">
+      <button data-p="tarefas" class="active">Tarefas</button>
+      <button data-p="projetos">Projetos</button>
+      <button data-p="memoria">Memória</button>
+      <button data-p="automacoes">Automações</button>
+      <button data-p="autorizacoes">Autorizações</button>
+      <button data-p="permissoes">Permissões</button>
+      <button data-p="seguranca">Segurança</button>
+      <button data-p="avisos">Avisos</button>
+    </nav>
+    <section class="pbody glow-card" id="pbody"></section>
   </main>
 </div>
 
@@ -148,6 +208,8 @@
   </div>
 </div>
 
-<script src="app.js?v=4"></script>
+<script src="app.js?v=5"></script>
+<script src="voice.js?v=1"></script>
+<script src="painel.js?v=1"></script>
 </body>
 </html>
