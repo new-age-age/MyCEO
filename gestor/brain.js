@@ -254,9 +254,11 @@ async function maintenance(conversa) {
 export async function extractFacts(conversa, msgs, chave) {
   if (!msgs?.length) return 0;
   const txt = msgs.map(m => `${m.papel === "user" ? "CEO" : m.papel === "evento" ? "SISTEMA" : "GESTOR"}: ${m.texto.slice(0, 500)}`).join("\n");
+  if (!msgs.some(m => m.papel === "user")) { setSetting(chave, msgs[msgs.length - 1].id); return 0; }
+  const existentes = mem.listMemories({ limite: 40 }).map(m => "- " + m.texto).join("\n");
   const fatos = await complete({ json: true, maxTokens: 700, messages: [
-    { role: "system", content: "Extraia da conversa APENAS informações duráveis ditas pela CEO que o Gestor deve lembrar no futuro: decisões, preferências, instruções permanentes, objetivos, prazos, fatos sobre projetos, problemas e soluções. Ignore conversa trivial e coisas já resolvidas no momento. Responda SOMENTE JSON: [{\"texto\":\"frase completa e autoexplicativa\",\"categoria\":\"fato|preferencia|instrucao|decisao|problema|solucao|objetivo\",\"projeto\":\"\",\"importancia\":1-3}] (lista vazia se nada)." },
-    { role: "user", content: txt } ] });
+    { role: "system", content: "Extraia APENAS informações duráveis que a CEO AFIRMOU nas linhas \"CEO:\" (decisões, preferências, instruções permanentes, objetivos, prazos, fatos sobre projetos, problemas, soluções). NUNCA extraia o que o GESTOR ou o SISTEMA disseram (podem estar errados), nem estados passageiros (emergência, tarefa em andamento, hora), nem perguntas, nem testes. NÃO repita nada que já esteja em MEMÓRIAS EXISTENTES, mesmo com outras palavras. Responda SOMENTE JSON: [{\"texto\":\"frase completa e autoexplicativa\",\"categoria\":\"fato|preferencia|instrucao|decisao|problema|solucao|objetivo\",\"projeto\":\"\",\"importancia\":1-3}] (lista vazia se nada)." },
+    { role: "user", content: `MEMÓRIAS EXISTENTES:\n${existentes || "(nenhuma)"}\n\nCONVERSA:\n${txt}` } ] });
   let n = 0;
   if (Array.isArray(fatos)) for (const f of fatos.slice(0, 8)) {
     if (!f?.texto) continue;

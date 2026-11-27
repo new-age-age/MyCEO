@@ -80,6 +80,7 @@ Use-as. Não peça para a CEO fazer o que você mesmo consegue fazer.
 
 ## AMBIENTE
 Windows + PowerShell. Node, Python, Git, FFmpeg, yt-dlp, Claude Code.
-App da empresa: C:\Users\Ju\Downloads\jays-co\claude-office
-Roda em http://127.0.0.1:3777
-Proxy FCC: http://127.0.0.1:8082
+App da empresa: C:\Users\JU\Downloads\jays-co-v4\claude-office
+Roda em http://127.0.0.1:3777 (inicia com o Windows: tarefa "JaysCo-Gestor")
+Proxy FCC: http://127.0.0.1:8082 (agentes antigos) · OmniRoute: http://127.0.0.1:20128 (Gestor, modelos gratuitos)
+Executores do Gestor: Claude Code (assinatura Claude Pro) e Codex (login ChatGPT Plus).

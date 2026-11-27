@@ -1,25 +1,25 @@
 @echo off
 title Jay's Co., Ltd.
 cd /d "%~dp0"
-
 echo ============================================
-echo   Jay's Co., Ltd. - iniciando...
+echo   Jay's Co., Ltd. - Gestor
 echo ============================================
 echo.
-
-REM Sobe o app numa janela separada
-start "Jays App" cmd /k "node server.js"
-
-REM Espera o app subir
-timeout /t 3 /nobreak >nul
-
+echo O servidor do Gestor ja inicia sozinho com o Windows
+echo (tarefa "JaysCo-Gestor" no Agendador de Tarefas).
+echo Este atalho so garante que ele esteja no ar agora.
 echo.
-echo Abrindo o tunel Cloudflare (link publico)...
-echo O link https://...trycloudflare.com vai aparecer abaixo.
-echo Copie ele e abra no iPhone.
+wscript.exe "%~dp0scripts\iniciar-oculto.vbs"
+timeout /t 4 /nobreak >nul
+echo No PC:      http://localhost:3777
+if exist "%~dp0ENDERECO-DO-APP.txt" (
+  echo No celular: & type "%~dp0ENDERECO-DO-APP.txt"
+) else (
+  echo No celular: rode CONFIGURAR-ACESSO-REMOTO.bat uma vez ^(Tailscale^).
+)
 echo.
-
-REM Sobe o tunel apontando pro app local
-cloudflared tunnel --url http://localhost:3777
-
+echo Observacao: o antigo tunel publico do Cloudflare foi desativado porque
+echo deixava o controle do computador acessivel pela internet. O acesso
+echo remoto agora e pelo Tailscale (rede privada, criptografada, gratuita).
+echo.
 pause
