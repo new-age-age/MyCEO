@@ -1,0 +1,17 @@
+{
+  "name": "jays-co",
+  "version": "1.0.0",
+  "description": "Jay's Co., Ltd. - empresa de agentes Claude local",
+  "main": "server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.0",
+    "multer": "^1.4.5-lts.1"
+  },
+  "devDependencies": {
+    "playwright": "^1.62.1"
+  }
+}

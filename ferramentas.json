@@ -1,0 +1,79 @@
+{
+  "_leia": "Este arquivo é o mapa de ferramentas. Edite aqui, não no código. O painel lê este arquivo toda vez que abre.",
+
+  "agentes": [
+    {
+      "id": "gestor",
+      "nome": "Gestor",
+      "funcao": "Orquestra a equipe. Distribui e cobra.",
+      "engine": "proxy",
+      "ferramentas": [],
+      "nota": "Engine proxy não tem ferramenta nenhuma. É só chamada de modelo. E não precisa: orquestrar é texto."
+    },
+    {
+      "id": "radar",
+      "nome": "Radar",
+      "funcao": "Pesquisa produto, tendência, concorrente.",
+      "engine": "claude-cli",
+      "ferramentas": ["claude", "mcp_firecrawl", "mcp_playwright", "WebSearch", "WebFetch"],
+      "nota": "Único agente que precisa sair para a internet."
+    },
+    {
+      "id": "tinta",
+      "nome": "Tinta",
+      "funcao": "Escreve roteiro em japonês.",
+      "engine": "proxy",
+      "ferramentas": [],
+      "nota": "Escrever não precisa de ferramenta. Precisa do material que o Radar trouxe."
+    },
+    {
+      "id": "analista",
+      "nome": "Analista de Vídeo",
+      "funcao": "Controle de qualidade antes de publicar.",
+      "engine": "claude-cli",
+      "ferramentas": ["claude", "ffmpeg", "ffprobe", "yt-dlp", "python", "python3", "GROQ_API_KEY", "Read", "Bash"],
+      "nota": "Único agente que mexe em arquivo de vídeo."
+    },
+    {
+      "id": "palco",
+      "nome": "Palco",
+      "funcao": "Título, descrição, tags, calendário, redes.",
+      "engine": "proxy",
+      "ferramentas": [],
+      "nota": "Publicação é manual hoje. Se um dia entrar API do YouTube, ele vira claude-cli."
+    },
+    {
+      "id": "kaizen",
+      "nome": "Kaizen",
+      "funcao": "Lê métricas e decide o que repetir.",
+      "engine": "proxy",
+      "ferramentas": [],
+      "nota": "Você cola os números do Studio. Ele não busca sozinho."
+    }
+  ],
+
+  "binarios": [
+    { "id": "node",       "nome": "Node.js",        "para": "Motor do app inteiro",                          "instalar": "winget install OpenJS.NodeJS.LTS" },
+    { "id": "npm",        "nome": "npm",            "para": "Instala pacotes e servidores MCP",              "instalar": "vem junto com o Node" },
+    { "id": "claude",     "nome": "Claude Code CLI","para": "Dá ferramentas aos agentes de engine claude-cli","instalar": "npm install -g @anthropic-ai/claude-code" },
+    { "id": "python",     "nome": "Python",         "para": "Base do yt-dlp e da transcrição",               "instalar": "winget install Python.Python.3.12" },
+    { "id": "python3",    "nome": "python3 (alias)","para": "Scripts que chamam python3 quebram sem isso no Windows", "instalar": "copy \"$(where python)\" \"...\\python3.exe\"" },
+    { "id": "git",        "nome": "Git",            "para": "Clonar repositório",                            "instalar": "winget install Git.Git" },
+    { "id": "ffmpeg",     "nome": "ffmpeg",         "para": "Corta e converte vídeo",                        "instalar": "winget install Gyan.FFmpeg" },
+    { "id": "ffprobe",    "nome": "ffprobe",        "para": "Lê duração e faixas do vídeo",                  "instalar": "vem junto com o ffmpeg" },
+    { "id": "yt-dlp",     "nome": "yt-dlp",         "para": "Baixa vídeo de concorrente para análise",       "instalar": "winget install yt-dlp.yt-dlp" },
+    { "id": "uv",         "nome": "uv",             "para": "Instalou o free-claude-code",                   "instalar": "winget install astral-sh.uv" },
+    { "id": "fcc-server", "nome": "fcc-server",     "para": "Proxy local que atende o app na porta 8082",    "instalar": "uv tool install free-claude-code" }
+  ],
+
+  "chaves": [
+    { "id": "GROQ_API_KEY",      "nome": "Groq",       "para": "Transcrição Whisper na skill /watch", "obter": "console.groq.com" },
+    { "id": "FIRECRAWL_API_KEY", "nome": "Firecrawl",  "para": "Scraping do Radar",                   "obter": "firecrawl.dev" },
+    { "id": "ANTHROPIC_API_KEY", "nome": "Anthropic",  "para": "Alternativa ao fcc-server",           "obter": "console.anthropic.com" }
+  ],
+
+  "mcp": [
+    { "id": "mcp_firecrawl",  "nome": "Firecrawl MCP",  "para": "Radar lê páginas e extrai dado estruturado" },
+    { "id": "mcp_playwright", "nome": "Playwright MCP", "para": "Radar navega em página que exige JavaScript" }
+  ]
+}

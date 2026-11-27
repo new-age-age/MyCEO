@@ -1,0 +1,376 @@
+import painelFerramentas from "./painel-ferramentas.js";
+// ============================================================
+// Jay's Co., Ltd. — servidor local
+//
+// - Serve a interface (pasta /public)
+// - CRUD de agentes com foto de perfil (agents.json + /public/avatars)
+// - Chat "proxy": fala direto com o free-claude-code (formato Anthropic, SSE)
+// - Tarefas "claude-cli": dispara `claude -p` com as variáveis do proxy
+//   setadas (mesmo esquema do fcc-claude) — usado pelo Analista de Vídeo
+// - Upload de arquivos (paperclip) + histórico de arquivos por agente
+// - Status em tempo real de cada agente (pra tela do Escritório)
+// ============================================================
+
+import express from "express";
+import multer from "multer";
+import fs from "fs";
+import path from "path";
+import { spawn } from "child_process";
+import { fileURLToPath } from "url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, "config.json"), "utf8"));
+const AGENTS_FILE = path.join(__dirname, "agents.json");
+const WORKSPACE = path.join(__dirname, "workspace"); // arquivos de cada agente
+const AVATARS_DIR = path.join(__dirname, "public", "avatars");
+
+fs.mkdirSync(WORKSPACE, { recursive: true });
+fs.mkdirSync(AVATARS_DIR, { recursive: true });
+
+const app = express();
+painelFerramentas(app);
+app.use(express.json({ limit: "5mb" }));
+
+// ============================================================
+// SENHA DE ACESSO — protege o app quando exposto na internet.
+// Muda a senha no config.json (campo "senha"). Se ficar vazio, o app
+// funciona sem senha (só recomendável em localhost).
+// ============================================================
+import crypto from "crypto";
+const SENHA = (CONFIG.senha || "").trim();
+// token derivado da senha (o cookie guarda isso, não a senha em si)
+const TOKEN = SENHA ? crypto.createHash("sha256").update("jays::" + SENHA).digest("hex") : "";
+
+function parseCookies(req) {
+  const out = {};
+  (req.headers.cookie || "").split(";").forEach(c => {
+    const i = c.indexOf("=");
+    if (i > -1) out[c.slice(0, i).trim()] = decodeURIComponent(c.slice(i + 1).trim());
+  });
+  return out;
+}
+
+// Rota de login (não protegida)
+app.post("/api/login", (req, res) => {
+  if (!SENHA) return res.json({ ok: true });
+  if ((req.body?.senha || "").trim() === SENHA) {
+    // cookie válido por 30 dias; SameSite=Lax funciona bem via túnel HTTPS
+    res.setHeader("Set-Cookie", `jays_auth=${TOKEN}; Path=/; Max-Age=${60 * 60 * 24 * 30}; SameSite=Lax`);
+    return res.json({ ok: true });
+  }
+  res.status(401).json({ error: "Senha incorreta" });
+});
+
+// Guarda: tudo abaixo exige estar logado (exceto a tela de login e o próprio /api/login)
+app.use((req, res, next) => {
+  if (!SENHA) return next(); // sem senha configurada
+  if (req.path === "/login.html" || req.path === "/api/login") return next();
+  const ok = parseCookies(req).jays_auth === TOKEN;
+  if (ok) return next();
+  // chamada de API → 401; navegador pedindo página → manda pro login
+  if (req.path.startsWith("/api/")) return res.status(401).json({ error: "Não autorizado" });
+  if (req.method === "GET" && req.accepts("html")) return res.redirect("/login.html");
+  return res.status(401).json({ error: "Não autorizado" });
+});
+
+app.use(express.static(path.join(__dirname, "public")));
+
+// ---------- Helpers ----------
+function loadAgents() { return JSON.parse(fs.readFileSync(AGENTS_FILE, "utf8")); }
+function saveAgents(a) { fs.writeFileSync(AGENTS_FILE, JSON.stringify(a, null, 2), "utf8"); }
+function agentDir(id) {
+  const dir = path.join(WORKSPACE, id.replace(/[^a-z0-9_-]/gi, ""));
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+// Status em memória (Escritório lê isso por polling)
+const status = {}; // { agentId: { state:"idle"|"working", task:"", since:ts } }
+function setStatus(id, state, task = "") {
+  status[id] = { state, task, since: Date.now() };
+}
+
+// ---------- Upload de foto/arquivo ----------
+const uploadAvatar = multer({ dest: AVATARS_DIR, limits: { fileSize: 8 * 1024 * 1024 } });
+const uploadFile = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, agentDir(req.params.id)),
+    filename: (req, file, cb) => {
+      // mantém o nome original, evita sobrescrever
+      const safe = Buffer.from(file.originalname, "latin1").toString("utf8").replace(/[\\/:*?"<>|]/g, "_");
+      cb(null, Date.now() + "_" + safe);
+    }
+  }),
+  limits: { fileSize: 500 * 1024 * 1024 } // vídeos até 500MB
+});
+
+// ---------- API: Agentes ----------
+app.get("/api/agents", (req, res) => res.json(loadAgents()));
+
+// Criar agente (com foto opcional)
+app.post("/api/agents", uploadAvatar.single("foto"), (req, res) => {
+  const { nome, funcao, skills, systemPrompt, engine } = req.body;
+  if (!nome || !nome.trim()) return res.status(400).json({ error: "Nome é obrigatório" });
+
+  const agents = loadAgents();
+  const id = nome.trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 30) + "-" + Date.now().toString(36).slice(-4);
+
+  let avatar = "/avatars/agente2.jpg"; // padrão se não enviar foto
+  if (req.file) {
+    const ext = (path.extname(req.file.originalname) || ".jpg").toLowerCase();
+    const finalName = id + ext;
+    fs.renameSync(req.file.path, path.join(AVATARS_DIR, finalName));
+    avatar = "/avatars/" + finalName;
+  }
+
+  const novo = {
+    id,
+    nome: nome.trim(),
+    funcao: (funcao || "").trim(),
+    avatar,
+    cor: "#2f7bff",
+    engine: engine === "claude-cli" ? "claude-cli" : "proxy",
+    skills: (skills || "").split(",").map(s => s.trim()).filter(Boolean),
+    systemPrompt: systemPrompt || ""
+  };
+  agents.push(novo);
+  saveAgents(agents);
+  setStatus(id, "idle");
+  res.json(novo);
+});
+
+// Editar agente (com troca de foto opcional)
+app.put("/api/agents/:id", uploadAvatar.single("foto"), (req, res) => {
+  const agents = loadAgents();
+  const idx = agents.findIndex(a => a.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ error: "Agente não encontrado" });
+
+  const { nome, funcao, skills, systemPrompt, engine } = req.body;
+  if (nome !== undefined) agents[idx].nome = nome.trim() || agents[idx].nome;
+  if (funcao !== undefined) agents[idx].funcao = funcao.trim();
+  if (systemPrompt !== undefined) agents[idx].systemPrompt = systemPrompt;
+  if (engine !== undefined) agents[idx].engine = engine === "claude-cli" ? "claude-cli" : "proxy";
+  if (skills !== undefined)
+    agents[idx].skills = skills.split(",").map(s => s.trim()).filter(Boolean);
+
+  if (req.file) {
+    const ext = (path.extname(req.file.originalname) || ".jpg").toLowerCase();
+    const finalName = agents[idx].id + "_" + Date.now().toString(36) + ext;
+    fs.renameSync(req.file.path, path.join(AVATARS_DIR, finalName));
+    agents[idx].avatar = "/avatars/" + finalName;
+  }
+
+  saveAgents(agents);
+  res.json(agents[idx]);
+});
+
+// Excluir agente (gestor é protegido)
+app.delete("/api/agents/:id", (req, res) => {
+  if (req.params.id === "gestor") return res.status(400).json({ error: "O Gestor não pode ser excluído" });
+  const agents = loadAgents();
+  const filtered = agents.filter(a => a.id !== req.params.id);
+  if (filtered.length === agents.length) return res.status(404).json({ error: "Agente não encontrado" });
+  saveAgents(filtered);
+  delete status[req.params.id];
+  res.json({ ok: true });
+});
+
+// ---------- API: Upload de arquivo pro agente (paperclip) ----------
+app.post("/api/upload/:id", uploadFile.single("arquivo"), (req, res) => {
+  if (!req.file) return res.status(400).json({ error: "Nenhum arquivo enviado" });
+  res.json({
+    nome: req.file.filename,
+    caminho: req.file.path, // caminho absoluto na máquina (usado pelo claude-cli)
+    tamanho: req.file.size
+  });
+});
+
+// ---------- API: Histórico de arquivos ----------
+function listFiles(dir, agentId) {
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listFiles(full, agentId));
+    else {
+      const st = fs.statSync(full);
+      out.push({
+        agentId,
+        nome: entry.name,
+        rel: path.relative(WORKSPACE, full).split(path.sep).join("/"),
+        tamanho: st.size,
+        modificado: st.mtimeMs
+      });
+    }
+  }
+  return out;
+}
+
+app.get("/api/files/:id", (req, res) => {
+  const id = req.params.id;
+  let files = [];
+  if (id === "gestor") {
+    // Gestor vê os arquivos de toda a equipe
+    for (const a of loadAgents()) files.push(...listFiles(path.join(WORKSPACE, a.id), a.id));
+  } else {
+    files = listFiles(path.join(WORKSPACE, id), id);
+  }
+  files.sort((a, b) => b.modificado - a.modificado);
+  res.json(files);
+});
+
+// Download seguro (só dentro do workspace — bloqueia path traversal)
+app.get("/api/download", (req, res) => {
+  const rel = req.query.f || "";
+  const full = path.resolve(WORKSPACE, rel);
+  if (!full.startsWith(path.resolve(WORKSPACE))) return res.status(400).send("Caminho inválido");
+  if (!fs.existsSync(full)) return res.status(404).send("Arquivo não encontrado");
+  res.download(full);
+});
+
+// ---------- API: Status (Escritório em tempo real) ----------
+app.get("/api/status", (req, res) => res.json(status));
+
+// ---------- API: Chat via proxy (Gestor e agentes normais) ----------
+app.post("/api/chat", async (req, res) => {
+  const { agentId, messages } = req.body || {};
+  const agent = loadAgents().find(a => a.id === agentId);
+  if (!agent) return res.status(400).json({ error: "agentId inválido" });
+
+  const lastMsg = messages[messages.length - 1]?.content || "";
+  setStatus(agent.id, "working", lastMsg.slice(0, 70));
+
+  try {
+    const upstream = await fetch(`${CONFIG.baseUrl}/v1/messages`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-api-key": CONFIG.apiKey,
+        "authorization": `Bearer ${CONFIG.apiKey}`,
+        "anthropic-version": "2023-06-01"
+      },
+      body: JSON.stringify({
+        model: CONFIG.model,
+        max_tokens: CONFIG.maxTokens,
+        system: agent.systemPrompt,
+        messages,
+        stream: true
+      })
+    });
+
+    if (!upstream.ok || !upstream.body) {
+      const errText = await upstream.text().catch(() => "");
+      setStatus(agent.id, "idle");
+      return res.status(502).json({ error: `Proxy respondeu ${upstream.status}`, detail: errText.slice(0, 400) });
+    }
+
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    const reader = upstream.body.getReader();
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      res.write(value);
+    }
+    res.end();
+  } catch (err) {
+    if (!res.headersSent) {
+      res.status(502).json({ error: "Proxy fora do ar. Roda o iniciar-claude.bat e tenta de novo." });
+    } else res.end();
+  } finally {
+    setStatus(agent.id, "idle");
+  }
+});
+
+// ---------- API: Tarefa via Claude Code CLI (Analista de Vídeo) ----------
+// Dispara `claude -p` com as variáveis do proxy (mesmo esquema do fcc-claude),
+// prompt entra por stdin (evita problema de aspas no Windows),
+// cwd = pasta do agente (arquivos gerados caem no histórico dele).
+app.post("/api/task", (req, res) => {
+  const { agentId, message, filePath } = req.body || {};
+  const agent = loadAgents().find(a => a.id === agentId);
+  if (!agent) return res.status(400).json({ error: "agentId inválido" });
+
+  const cwd = agentDir(agent.id);
+  setStatus(agent.id, "working", (message || "").slice(0, 70));
+
+  // Prompt: instruções do agente + tarefa + arquivo anexado (se houver)
+  let prompt = `[INSTRUÇÕES DO AGENTE]\n${agent.systemPrompt}\n\n[TAREFA]\n${message || ""}`;
+  if (filePath) prompt += `\n\n[ARQUIVO ENVIADO PELO USUÁRIO]\n${filePath}`;
+
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache");
+
+  let proc;
+  try {
+    proc = spawn(CONFIG.claudeCommand, [
+      "-p",
+      "--output-format", "text",
+      "--dangerously-skip-permissions" // necessário no modo não-interativo pra skill watch rodar ferramentas
+    ], {
+      cwd,
+      shell: true, // no Windows o `claude` é um .cmd
+      env: {
+        ...process.env,
+        ANTHROPIC_BASE_URL: CONFIG.baseUrl,
+        ANTHROPIC_AUTH_TOKEN: CONFIG.apiKey,
+        ANTHROPIC_API_KEY: CONFIG.apiKey
+      }
+    });
+  } catch (err) {
+    setStatus(agent.id, "idle");
+    return res.end("⚠ Não consegui iniciar o Claude Code: " + err.message);
+  }
+
+  const timeout = setTimeout(() => {
+    proc.kill();
+    res.write("\n\n⚠ Tempo limite atingido (" + CONFIG.taskTimeoutMinutes + " min). Tarefa cancelada.");
+  }, CONFIG.taskTimeoutMinutes * 60 * 1000);
+
+  proc.stdin.on("error", () => {}); // evita crash se o processo morrer antes do stdin
+  proc.stdin.write(prompt);
+  proc.stdin.end();
+
+  proc.stdout.on("data", chunk => res.write(chunk));
+  proc.stderr.on("data", chunk => {
+    const t = chunk.toString();
+    // erros reais vão pro chat; ruído de progresso é ignorado
+    if (/error|not found|não|failed/i.test(t)) res.write("\n[erro] " + t);
+  });
+
+  proc.on("error", err => {
+    clearTimeout(timeout);
+    setStatus(agent.id, "idle");
+    if (err.code === "ENOENT") {
+      res.end("⚠ Comando '" + CONFIG.claudeCommand + "' não encontrado. O Claude Code está instalado nesse PC?");
+    } else {
+      res.end("⚠ Erro ao rodar o Claude Code: " + err.message);
+    }
+  });
+
+  proc.on("close", code => {
+    clearTimeout(timeout);
+    setStatus(agent.id, "idle");
+    if (code !== 0 && code !== null) res.write("\n\n[processo terminou com código " + code + "]");
+    res.end();
+  });
+
+  // se o navegador fechar/cancelar no meio, mata o processo
+  // (res "close" + writableEnded=false = cliente desconectou de verdade)
+  res.on("close", () => {
+    if (!res.writableEnded) {
+      try { proc.kill(); } catch {}
+      setStatus(agent.id, "idle");
+    }
+  });
+});
+
+// ---------- Start ----------
+for (const a of loadAgents()) setStatus(a.id, "idle");
+app.listen(CONFIG.port, "0.0.0.0", () => {
+  console.log(`\n  Jay's Co., Ltd. rodando em  http://localhost:${CONFIG.port}`);
+  console.log(`  Proxy: ${CONFIG.baseUrl}  |  Modelo: ${CONFIG.model}`);
+  console.log(`  Claude CLI: ${CONFIG.claudeCommand} (Analista de Vídeo)`);
+  console.log(SENHA ? `  🔒 Senha de acesso ATIVADA` : `  ⚠ Sem senha (defina "senha" no config.json antes de expor na internet)`);
+  console.log("");
+});

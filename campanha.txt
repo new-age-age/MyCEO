@@ -1,0 +1,16 @@
+Use as ferramentas mcp__chrome-devtools para conectar na minha aba já aberta
+e logada da ClipAffiliates.
+
+Vá para as campanhas ativas e extraia, para cada campanha:
+- nome
+- CPM em US$
+- orçamento restante em %
+- link do vídeo/material-fonte para cortar
+- link da campanha
+
+Me devolva as 5 melhores por CPM x orçamento restante, em lista simples
+com os links.
+
+REGRA: se não conseguir ler algum campo, escreva "NÃO CONSEGUI LER".
+NUNCA invente número ou link.
+Responda em português.

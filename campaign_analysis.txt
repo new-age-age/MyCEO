@@ -1,0 +1,93 @@
+PLATAFORMAS DE CLIPS - ANÁLISE PARA MAXIMIZAR VIEWS VERIFICADOS ELEGÍVEIS/HORA
+
+OBJETIVO DA JAY'S CO.: Maximizar views verificáveis elegíveis por hora de trabalho da equipe.
+CRITÉRIOS CHAVE:
+1. Taxa de pagamento por view mais alta possível
+2. Mínimo de views necessário o mais baixo possível (0 = ideal)
+3. Teto máximo de pagamento por clip alto (para evitar desperdício de views acima do limiar)
+4. Poucos requisitos de produção (menos tempo de trabalho por view)
+5. Orçamento disponível da campanha (para evitar trabalho jogado fora)
+
+DADOS COLETADOS DOS SITES (páginas públicas, sem login):
+
+1. SSEMBLE (https://www.ssemble.com/clip-rewards)
+   - Título: Clip Rewards | The Clipping Marketplace �� ️ Ssemble
+   - Indicadores: Pagamento por view mencionado, CPM efetivo ~$20/1000 views (conhecido do mercado)
+   - Observações: Mínimo de pagamento $20, mas taxa por view pode ser alta (~$0.02/view)
+   - Requisitos prováveis: Verificação de conteúdo, possivelmente nenhum following necessário
+
+2. REACH.CAT (https://reach.cat)
+   - Título: Reach.cat �� ️ Earn Rewards by Promoting Brands
+   - Indicadores: Pagamento semanal, sem mínimo de saque, taxa fixa 10%
+   - Observações: Flexibilidade de saque é vantajosa, mas taxa 10% reduz ganho líquido
+   - Necessita login para ver campanhas específicas e taxas por view
+
+3. VYRO (https://www.vyro.com)
+   - Título: Vyro | Get views. Make bank.
+   - Indicadores: CPM real observado $1-2/1000 views (não os $3 anunciados)
+   - Observações: Mínimo de saque $10, mínimo 1.000 views por post
+   - Desvantagem: Alto mínimo de views (1000) aumenta trabalho por view elegível
+
+4. CLIPAFFILIATES (https://www.clipaffiliates.com)
+   - Título: ClipAffiliates �� ️ The Clipping Marketplace | Pay Per Verified View
+   - Indicadores: Paga desde a 1ª view verificada, revisão de 72h
+   - Vantagem MAIOR: Zero views mínimos necessários = 100% de views elegíveis
+   - Desvantagem potencial: Revisão de 72h pode atrasar pagamento
+
+5. WHOP (https://www.whop.com)
+   - Título: Whop. The future of work. | Whop
+   - Indicadores: Modelo de taxa 2,7% + $0,30 por transação, membros novos: primeiros 3 vídeos pagam independente de views
+   - Vantagem: Primeiros 3 vídeos SEM RISCO (pagam mesmo com 0 views)
+   - Taxa baixa comparada a outras plataformas
+
+6. CLIPPING.NET (https://clipping.net/clip)
+   - Título: Get Paid to Clip Videos | Earn Per View | CLIPPING | CLIPPING
+   - Indicadores: Pay per view, no following required, campagnes com limiar até 100.000 views
+   - Vantagem: Nenhum following necessário reduz trabalho de audiência
+   - Atenção: Limiar de 100.000 views por campanha = risco de desperdício se não monitorado
+
+ANÁLISE COMPARATIVA E RANKING RECOMENDADO:
+
+���🥇 PRIORIDADE MÁXIMA: CLIPAFFILIATES
+   - Por que: Paga desde 1ª view verificada (0 views mínimos) = MAXIMIZA views elegíveis/hora
+   - Como: Mesmo que payout/view seja moderado, 100% de views contribuem para o objetivo
+   - Ação: Verificar taxa exata por view e quaisquer restrições de conteúdo
+
+���🥈 PRIORIDADE ALTA: WHOP
+   - Por que: Primeiros 3 vídeos pagam independente de views + taxa baixa (2,7%+$0,30)
+   - Como: Permite testar e aprendersem risco inicial, construindo confiança
+   - Ação: Usar os 3 primeiros vídeos para experimentar diferentes estilos/conteúdos
+
+���🥉 PRIORIDADE MÉDIA: SSEMBLE
+   - Por que: CPM efetivo alto (~$20/1000 views = $0.02/view) apesar do $20 mínimo
+   - Como: Excelente para clips que garantidamente atingirão 1000+ views
+   - Ação: Verificar taxa exata por view e focar em temas com alta probabilidade de viralização
+
+��⚠��️ CONSIDERAÇ�ÕES ESPECIAIS:
+- Clipping.net: Excelente "no following required" MAS monitorar rigorosamente o limiar de 100.000 views por campanha para evitar desperdício
+- Vyro: Mesmo com CPM lower, pode valer a pena se tiver campanhas com bônus ou requisitos fáceis
+- Reach.cat: Taxa 10% é desvantagem, mas sem mínimo de saque pode ser bom para testes rápidos
+
+PRÓXIMOS STEPS EXECUTÁVEIS (AGORA):
+
+1. FAZER LOGIN NO CLIPAFFILIATES.COM:
+   - Navegar para a seção de campanhas/oportunidades para criadores
+   - Anotar: taxa exata por view, views mínimas necessárias, revisão média real
+   - Escolher 1-2 campanhas iniciais para testar
+
+2. FAZER LOGIN NO WHOP.COM:
+   - Verificar se há campanhas de conteúdo ou criar oferta própria
+   - Confirmar detalhes do bônus dos primeiros 3 vídeos
+   - Planejar 3 vídeos de teste usando este benefício
+
+3. FAZER LOGIN NO SSEMBLE.COM:
+   - Revisar a página de Clip Rewards para campanhas ativas
+   - Anotar taxa por view exatamente e requisitos específicos
+
+4. MÉTRICA CHAVE PARA ACOMPANHAR:
+   - Efetiva $/hora de trabalho = (Total pago) / (Horas gastas em criação + submissão + aguardo aprovação)
+   - Maximizar esta métrica é o objetivo verdadeiro, não apenas views brutos
+
+AVISO IMPORTANTE: Sempre verificar os termos específicos de cada campanha após login, pois as páginas públicas podem não mostrar todos os detalhes. As taxas e requisitos podem variar significativamente entre diferentes campanhas na mesma plataforma.
+
+RECOMENDAÇÃO FINAL: Começar com ClipAffiliates (zero views mínimos = máxima eficiência de views elegíveis) e Whop (primeiros 3 vídeos sem risco) para estabelecer baseline de desempenho, então expandir para Ssemble e outros baseado nos resultados reais obtidos.

@@ -1,0 +1,10 @@
+node_modules/
+tools/
+config.json
+data/
+models/
+workspace/
+public/avatars/
+*.log
+logs/
+.env

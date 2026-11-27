@@ -1,0 +1,73 @@
+========================================================
+  JAY'S CO., LTD. — ACESSAR DE LONGE (iPhone / 4G)
+========================================================
+
+O QUE VOCE VAI TER:
+Um link https://algo.trycloudflare.com que abre o app de
+qualquer lugar. O PC precisa estar LIGADO e com o app rodando.
+
+
+--------------------------------------------------------
+PASSO 1 — DEFINIR SUA SENHA (importante!)
+--------------------------------------------------------
+Abra o arquivo config.json (botao direito > Editar).
+Ache a linha:   "senha": "muda-essa-senha"
+Troque por uma senha sua, ex:  "senha": "jay2026forte"
+Salve o arquivo.
+
+Sem senha forte, qualquer um com o link entra e gasta
+seus creditos. NAO deixe a senha padrao.
+
+
+--------------------------------------------------------
+PASSO 2 — INSTALAR O CLOUDFLARED (uma vez so)
+--------------------------------------------------------
+No PowerShell, cole e de Enter:
+
+   winget install --id Cloudflare.cloudflared
+
+Se o winget nao existir, baixe o cloudflared-windows-amd64.exe
+do site oficial da Cloudflare, renomeie para cloudflared.exe e
+coloque na mesma pasta do app.
+
+Teste se instalou:  cloudflared --version
+
+
+--------------------------------------------------------
+PASSO 3 — LIGAR O PROXY (como sempre)
+--------------------------------------------------------
+Rode seu iniciar-claude.bat (FCC Server + Claude Code).
+
+
+--------------------------------------------------------
+PASSO 4 — INICIAR O APP + TUNEL
+--------------------------------------------------------
+Du plo clique em:  iniciar-jays.bat
+
+Vao abrir 2 janelas. Na segunda, procure uma linha assim:
+
+   https://xxxx-xxxx-xxxx.trycloudflare.com
+
+Esse e o SEU LINK. Copie ele.
+
+
+--------------------------------------------------------
+PASSO 5 — ABRIR NO iPHONE
+--------------------------------------------------------
+Abra o Safari no iPhone (4G ou qualquer wifi).
+Cole o link. Vai pedir a senha (a que voce definiu).
+Pronto: app funcionando de longe.
+
+Para virar "app" na tela inicial:
+Safari > botao Compartilhar > "Adicionar a Tela de Inicio".
+
+
+--------------------------------------------------------
+OBSERVACOES HONESTAS
+--------------------------------------------------------
+- O link do trycloudflare MUDA cada vez que voce reinicia.
+  Para link fixo, precisa de um dominio (a gente configura depois).
+- PC desligado = sem acesso. O celular so mostra a tela;
+  quem processa e o PC.
+- Microfone funciona no iPhone porque o tunel e HTTPS.
+- Analista de Video: manda o link no chat; o PC baixa e analisa.
