@@ -8,3 +8,10 @@ public/avatars/
 *.log
 logs/
 .env
+app-android/node_modules/
+app-android/android/app/build/
+app-android/android/.gradle/
+app-android/android/build/
+*.apk
+ENDERECO-DO-APP.txt
+models-download.log

@@ -1,0 +1,9 @@
+{
+  "name": "jays-co-android",
+  "version": "1.0.0",
+  "private": true,
+  "description": "App Android do Jay's Co. (abre o Gestor do PC pela rede privada Tailscale)",
+  "scripts": { "apk": "powershell -NoProfile -ExecutionPolicy Bypass -File build-apk.ps1" },
+  "dependencies": { "@capacitor/android": "8.6.2", "@capacitor/core": "8.6.2" },
+  "devDependencies": { "@capacitor/cli": "8.6.2" }
+}

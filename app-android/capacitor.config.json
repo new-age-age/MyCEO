@@ -1,0 +1,7 @@
+{
+  "appId": "com.jaysco.gestor",
+  "appName": "Jay's Co.",
+  "webDir": "www",
+  "android": { "backgroundColor": "#0b1220", "allowMixedContent": false },
+  "server": { "allowNavigation": ["*"], "androidScheme": "https" }
+}

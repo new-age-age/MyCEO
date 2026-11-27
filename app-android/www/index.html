@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<title>Jay's Co.</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;
+    font-family: system-ui, sans-serif; color: #e9eef8; background: radial-gradient(900px 500px at 70% -10%, #14213f 0%, #0b1220 55%); }
+  .box { width: 100%; max-width: 380px; text-align: center; }
+  .mark { width: 64px; height: 64px; margin: 0 auto 16px; border-radius: 16px; display: flex; align-items: center; justify-content: center;
+    font-weight: 800; font-size: 32px; color: #fff; background: linear-gradient(135deg, #2f7bff, #33d6ff); box-shadow: 0 0 22px rgba(47,123,255,.5); }
+  h1 { font-size: 21px; margin-bottom: 6px; }
+  p { color: #8fa0bf; font-size: 14px; line-height: 1.45; margin-bottom: 18px; }
+  input { width: 100%; background: #0f1729; border: 1px solid #24304f; border-radius: 12px; color: #e9eef8; font-size: 15px; padding: 13px; outline: none; }
+  button { width: 100%; margin-top: 12px; border: none; border-radius: 12px; background: linear-gradient(135deg, #2f7bff, #33d6ff); color: #fff; font-weight: 700; font-size: 16px; padding: 14px; }
+  .link { background: none; color: #8fa0bf; font-weight: 400; font-size: 13px; margin-top: 18px; }
+  .err { color: #f0908c; font-size: 13px; margin-top: 12px; min-height: 18px; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div class="mark">J</div>
+  <h1>Jay's Co., Ltd.</h1>
+  <div id="auto" hidden>
+    <p>Conectando ao seu Gestor…</p>
+    <button class="link" id="trocar">Trocar endereço</button>
+  </div>
+  <div id="cfg" hidden>
+    <p>Digite o endereço do Gestor (está no arquivo <b>ENDERECO-DO-APP.txt</b> no PC).<br>O Tailscale precisa estar ligado neste celular.</p>
+    <input id="url" type="url" inputmode="url" autocomplete="off" placeholder="https://seu-pc.tailnet.ts.net" />
+    <button id="ok">Conectar</button>
+    <div class="err" id="err"></div>
+  </div>
+</div>
+<script>
+  const K = "jays_endereco";
+  const $ = id => document.getElementById(id);
+  let timer;
+  function ir(u) { location.href = u.replace(/\/+$/, "") + "/"; }
+  function mostrarCfg() { clearTimeout(timer); $("auto").hidden = true; $("cfg").hidden = false; $("url").value = localStorage.getItem(K) || ""; $("url").focus(); }
+  $("trocar").onclick = mostrarCfg;
+  $("ok").onclick = () => {
+    let u = $("url").value.trim();
+    if (!u) return;
+    if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+    try { new URL(u); } catch { $("err").textContent = "Endereço inválido."; return; }
+    if (u.startsWith("http://") && !/^http:\/\/(10\.0\.2\.2|localhost|127\.)/.test(u)) $("err").textContent = "Aviso: sem https o microfone não funciona.";
+    localStorage.setItem(K, u);
+    ir(u);
+  };
+  const salvo = localStorage.getItem(K);
+  if (salvo && !location.hash.includes("config")) { $("auto").hidden = false; timer = setTimeout(() => ir(salvo), 1200); }
+  else mostrarCfg();
+</script>
+</body>
+</html>

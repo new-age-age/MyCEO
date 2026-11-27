@@ -118,13 +118,20 @@ As duas primeiras etapas precisam de você.
   - Com a tela bloqueada ou o app em segundo plano, o iOS corta o microfone. A conversa precisa ficar com a tela aberta (o app pede para a tela não apagar).
   - Notificações push funcionam com o app instalado (iOS 16.4+).
 - **Instalação nativa no iPhone (SideStore):** é possível, mas exige um arquivo IPA compilado em macOS (ou numa máquina macOS do GitHub Actions) e reassinatura a cada 7 dias com conta Apple gratuita (limite de 3 apps). O único ganho real seria áudio em segundo plano. Não foi feito.
-- **Android:** o "Instalar app" do Chrome gera um app instalado de verdade, com microfone e push.
-  - Um **arquivo APK próprio** ainda não foi gerado. Para isso, o PC precisa do JDK e do Android SDK (≈1 GB), e instalar o Android SDK exige aceitar a licença do Google, o que depende da sua autorização.
-  - O APK também precisa do endereço final do Tailscale.
+- **Android:** há duas opções.
+  - **APK `JaysCo-Gestor.apk`** (3,9 MB, na pasta do app; fonte em `app-android/`, para gerar de novo: `npm run apk`).
+    - No 1º uso, ele pede o endereço do `ENDERECO-DO-APP.txt`, pede permissão de microfone e mantém a tela ligada.
+    - **Testado no emulador Android 14:** instalou, pediu o microfone, conectou ao PC, abriu o login, abriu o Gestor, START chegou a "Ouvindo — Pode falar" e STOP encerrou.
+    - Limitação do APK: não recebe notificações push (a WebView não suporta).
+  - **"Instalar app" no Chrome:** gera um app instalado que tem push.
+  - Dá para usar as duas.
 - **Expo / React Native:** foram avaliados e não usados. O Expo Go não tem áudio em streaming com cancelamento de eco nem WebRTC sem módulos nativos. Reescrever o app duplicaria o código sem ganho sobre o PWA.
 - **OpenJarvis:** o código e a arquitetura foram analisados. Ele depende de Python, Ollama e um modelo local, o que é pesado para uma CPU sem GPU. Por isso foram adaptadas as ideias leves (memória com nível de confiança, detector de ordens escondidas, aprovações, marcação de conteúdo suspeito) em Node, dentro do servidor existente.
 - **OpenLive:** é um app de desktop (Electron) e não um servidor para celular. Foi usado como referência: a mesma base de voz (sherpa-onnx, Silero, Parakeet, Piper) e o mesmo esquema de interrupção.
-- **Modelos gratuitos:** às vezes demoram, como o Gemini 3.5 Flash, que chegou a levar 14–45 s. O Gestor contorna isso com pedido em paralelo e troca de modelo, mas a qualidade das respostas é a de modelos "flash".
+- **Modelos gratuitos:** têm cota diária. Nos testes, o Gemini 3.5 Flash estourou a cota (erro 429), e o OmniRoute fica re-tentando em vez de falhar rápido.
+  - Por isso a cadeia alterna entre provedores: Gemini Flash-Lite, NVIDIA GLM-5.3 Flash, NVIDIA MiniMax M3.1 Flash e Gemini 3.5 Flash. Os quatro foram testados com chamada de ferramentas.
+  - Se o primeiro modelo não responder em 2,5 s (voz) ou 5 s (texto), o seguinte é acionado em paralelo.
+  - A qualidade das respostas é a de modelos "flash".
 - **Limites das assinaturas:** Claude Code e Codex consomem os limites da sua assinatura. Para economizar, roda no máximo 1 tarefa de cada por vez.
 
 ## Arquivos
