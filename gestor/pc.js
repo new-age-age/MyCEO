@@ -156,6 +156,11 @@ export async function mouseClick(x, y, { botao = "esquerdo", duplo = false, esca
   if (!r.ok) throw new Error(r.erro);
   return `clicado em ${X},${Y}`;
 }
+// Janela que está em primeiro plano agora (quem vai receber teclado/clique) — evidência e trava de segurança
+export async function janelaDaFrente() {
+  const r = await runPS(`${USER32} $h=[U32]::GetForegroundWindow(); $t=New-Object System.Text.StringBuilder 256; [U32]::GetWindowText($h,$t,256)|Out-Null; $t.ToString()`, { timeoutMs: 15000 });
+  return r.saida.trim();
+}
 export async function typeText(texto) {
   // via área de transferência: preserva acentos e caracteres especiais
   const b64 = Buffer.from(String(texto), "utf8").toString("base64");

@@ -29,6 +29,9 @@ function ordenar(lista) {
 }
 export function modelHealth() { const a = Date.now(); return Object.fromEntries([...penalidade].map(([m, t]) => [m, t > a ? "penalizado " + Math.round((t - a) / 1000) + "s" : "ok"])); }
 export const lastModel = () => ultimoModelo;
+// usado pelo catálogo de modelos: modelo que falhou ou ficou lento no teste real vai para o fim da fila
+export function penalizar(model, ms = PENA_MS) { penalidade.set(model, Date.now() + ms); }
+export function modelosConfigurados() { return { texto: [...(CFG.modelos || [])], voz: [...(CFG.modelosVoz || [])], baseUrl: CFG.baseUrl }; }
 
 // Uma tentativa num modelo: gerador de eventos brutos (lança erro se falhar)
 async function* tentativa(model, { messages, tools, maxTokens, ctl }) {

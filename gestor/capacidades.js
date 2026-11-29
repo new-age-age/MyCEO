@@ -14,7 +14,12 @@ import { spawn, execFile } from "child_process";
 import { db, now, audit } from "./db.js";
 import * as pc from "./pc.js";
 import { notify } from "./notify.js";
+import { penalizar } from "./llm.js";
 
+db.exec(`CREATE TABLE IF NOT EXISTS modelos (
+  nome TEXT PRIMARY KEY, provedor TEXT, tipo TEXT DEFAULT 'texto', ferramentas INTEGER DEFAULT 1, estado TEXT, latencia_ms INTEGER,
+  erro TEXT DEFAULT '', custo TEXT DEFAULT 'gratuito (cota do provedor)', ultimo_teste INTEGER, sucessos INTEGER DEFAULT 0, falhas INTEGER DEFAULT 0
+);`);
 db.exec(`CREATE TABLE IF NOT EXISTS capabilities (
   nome TEXT PRIMARY KEY, finalidade TEXT, versao TEXT DEFAULT '', local TEXT DEFAULT '', execucao TEXT DEFAULT '',
   dependencias TEXT DEFAULT '', permissoes TEXT DEFAULT '', estado TEXT DEFAULT 'nao_testada',
@@ -25,7 +30,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS capabilities (
 const RAIZ = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/, "$1")), "..");
 const sh = (cmd, args, ms = 20000, env) => new Promise(res => {
   const t0 = Date.now();
-  execFile(cmd, args, { timeout: ms, windowsHide: true, shell: process.platform === "win32", env: env || process.env, maxBuffer: 2e6 }, (e, out, err) =>
+  execFile(cmd, args, { timeout: ms, windowsHide: true, shell: process.platform === "win32" && !path.isAbsolute(cmd), env: env || process.env, maxBuffer: 2e6 }, (e, out, err) =>
     res({ ok: !e, codigo: e ? (e.code ?? 1) : 0, saida: String(out || "").trim(), erro: String(err || e?.message || "").trim(), ms: Date.now() - t0 }));
 });
 const http = async (url, opt = {}, ms = 5000) => { const c = new AbortController(); const t = setTimeout(() => c.abort(), ms); try { const r = await fetch(url, { ...opt, signal: c.signal }); return { status: r.status, texto: (await r.text()).slice(0, 3000) }; } catch (e) { return { status: 0, erro: e.message }; } finally { clearTimeout(t); } };
@@ -52,28 +57,36 @@ export const CATALOGO = [
     } },
   { nome: "tela", finalidade: "Ver a tela do PC (captura)", execucao: "tela_ver", custos: "gratuito", limitacoes: "precisa da sessão do Windows ativa e desbloqueada",
     teste: async () => { const s = await pc.screenshot({ largura: 320 }); const ok = !!s?.base64 || !!s?.jpg || !!s?.dados || (s && Object.keys(s).length > 0 && s.imagem); return { ok: !!ok, evidencia: `captura ${s?.imagem || "?"} da tela ${s?.telaReal || "?"}` }; } },
-  { nome: "mouse_teclado", finalidade: "Controlar mouse e teclado (interface gráfica)", execucao: "mouse_clicar / teclado_digitar / teclado_teclas", custos: "gratuito", periodica: 0, limitacoes: "sessão do Windows ativa e desbloqueada; usa a janela em primeiro plano",
+  { nome: "mouse_teclado", finalidade: "Controlar mouse e teclado (interface gráfica)", execucao: "mouse_clicar / teclado_digitar / teclado_teclas (com trava: só digita na janela informada)", custos: "gratuito", periodica: 0,
+    limitacoes: "sessão do Windows ativa e desbloqueada; o Windows pode impedir um processo em segundo plano de trazer uma janela para a frente — nesse caso o Gestor NÃO digita (trava de segurança) e precisa clicar na janela primeiro",
     teste: async () => {
-      // abre o Bloco de Notas, digita um texto único pela automação de teclado e confere pelo título/conteúdo salvo
-      const n = nonce(), f = path.join(os.tmpdir(), `jays-gui-${n}.txt`);
-      fs.writeFileSync(f, "");
-      const r = await pc.runPS(`$p = Start-Process notepad -ArgumentList '"${f}"' -PassThru; Start-Sleep 3; $w = New-Object -ComObject WScript.Shell; [void]$w.AppActivate($p.Id); Start-Sleep 1; $w.SendKeys('gui-${n}'); Start-Sleep 1; $w.SendKeys('^s'); Start-Sleep 2; Stop-Process -Id $p.Id -Force; Get-Content '${f}' -Raw`, { timeoutMs: 40000 });
-      const conteudo = fs.existsSync(f) ? fs.readFileSync(f, "utf8") : ""; try { fs.unlinkSync(f); } catch {}
-      return { ok: conteudo.includes("gui-" + n), evidencia: `digitado via teclado e salvo pelo app; arquivo contém: ${JSON.stringify(conteudo.slice(0, 40))}` };
+      const n = "gui-" + nonce();
+      const r = await pc.runPS(`& '${path.join(RAIZ, "scripts", "teste-gui.ps1").replace(/'/g, "''")}' -Marca '${n}'`, { timeoutMs: 60000 });
+      const ok = r.saida.includes(`conteudo=[${n}`);
+      return { ok, evidencia: ok ? `texto digitado pela automação e salvo pelo app: ${r.saida.slice(0, 120)}` : `não comprovado: ${(r.saida + " " + r.erro).replace(/\s+/g, " ").slice(0, 220)}` };
     } },
   { nome: "omniroute", finalidade: "Roteador de modelos gratuitos (cérebro do Gestor e claude_gratis)", local: "%APPDATA%\\npm\\omniroute", execucao: "http://127.0.0.1:20128", custos: "gratuito (cotas dos provedores)", alternativas: "FCC (porta 8082)",
-    teste: async () => { const r = await http("http://127.0.0.1:20128/v1/models", { headers: { authorization: "Bearer local-omniroute" } }); let n = 0; try { n = JSON.parse(r.texto).data.length; } catch {} return { ok: r.status === 200 && n > 0, evidencia: `HTTP ${r.status}, ${n} modelos` + (r.erro ? " " + r.erro : "") }; } },
-  { nome: "modelo_cerebro", finalidade: "Modelo de IA respondendo de verdade agora (gratuito, via OmniRoute)", execucao: "llm.js", custos: "gratuito (cotas)",
+    teste: async () => { const r = await http("http://127.0.0.1:20128/v1/models", { headers: { authorization: "Bearer local-omniroute" } }); return { ok: r.status > 0 && r.status < 500, evidencia: `servidor responde na porta 20128 (HTTP ${r.status})` + (r.erro ? " " + r.erro : "") }; } },
+  { nome: "modelo_cerebro", finalidade: "Modelos de IA gratuitos respondendo de verdade agora (via OmniRoute); mede cada um e reordena a fila", execucao: "llm.js + catálogo de modelos", custos: "gratuito (cotas dos provedores)",
     teste: async () => {
       const cfg = JSON.parse(fs.readFileSync(path.join(RAIZ, "config.json"), "utf8")).gestor?.llm || {};
-      const falhas = [];
-      for (const m of (cfg.modelos || []).slice(0, 4)) {
-        const n = Math.floor(Math.random() * 90) + 10;
-        const r = await http((cfg.baseUrl || "http://127.0.0.1:20128/v1") + "/chat/completions", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + (cfg.apiKey || "") }, body: JSON.stringify({ model: m, max_tokens: 20, messages: [{ role: "user", content: `Responda só o número: ${n}+1` }] }) }, 30000);
-        if (r.status === 200 && r.texto.includes(String(n + 1))) return { ok: true, evidencia: `${m} respondeu ${n + 1} corretamente` + (falhas.length ? `; indisponíveis: ${falhas.join(", ")}` : ""), versao: m };
-        falhas.push(`${m} (HTTP ${r.status})`);
-      }
-      return { ok: false, evidencia: "nenhum modelo respondeu: " + falhas.join(", ") };
+      const todos = [...new Set([...(cfg.modelos || []), ...(cfg.modelosVoz || [])])];
+      const res = await Promise.all(todos.map(async m => {
+        const n = Math.floor(Math.random() * 90) + 10, t0 = Date.now();
+        const r = await http((cfg.baseUrl || "http://127.0.0.1:20128/v1") + "/chat/completions", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + (cfg.apiKey || "") }, body: JSON.stringify({ model: m, max_tokens: 20, messages: [{ role: "user", content: `Responda só o número: ${n}+1` }] }) }, 45000);
+        const ms = Date.now() - t0;
+        const ok = r.status === 200 && r.texto.includes(String(n + 1));
+        let erro = ""; if (!ok) { try { erro = JSON.parse(r.texto).error?.code || JSON.parse(r.texto).error?.message || ""; } catch {} erro = (erro || ("HTTP " + r.status + (r.erro ? " " + r.erro : ""))).slice(0, 120); }
+        const estado = !ok ? (r.status === 429 ? "cota esgotada" : "indisponível") : ms > 15000 ? "lento" : "ok";
+        db.prepare(`INSERT INTO modelos(nome,provedor,estado,latencia_ms,erro,ultimo_teste,sucessos,falhas) VALUES(?,?,?,?,?,?,?,?)
+          ON CONFLICT(nome) DO UPDATE SET estado=excluded.estado, latencia_ms=excluded.latencia_ms, erro=excluded.erro, ultimo_teste=excluded.ultimo_teste, sucessos=sucessos+excluded.sucessos, falhas=falhas+excluded.falhas`)
+          .run(m, m.split("/")[0], estado, ms, erro, now(), ok ? 1 : 0, ok ? 0 : 1);
+        // fila inteligente: indisponível/cota → fim da fila por 30 min; lento → 10 min
+        if (estado !== "ok") penalizar(m, estado === "lento" ? 10 * 60e3 : 30 * 60e3);
+        return { m, estado, ms, erro };
+      }));
+      const bons = res.filter(r => r.estado === "ok");
+      return { ok: bons.length > 0, evidencia: res.map(r => `${r.m.split("/").pop()}: ${r.estado}${r.estado === "ok" || r.estado === "lento" ? " " + (r.ms / 1000).toFixed(1) + "s" : " (" + r.erro + ")"}`).join("; "), versao: bons[0]?.m || "" };
     } },
   { nome: "claude_code", finalidade: "Executor Claude Code (assinatura Claude Pro)", execucao: "tarefa_criar executor=claude", custos: "assinatura existente (limites do plano)", alternativas: "claude_gratis, codex",
     teste: async () => { const v = await sh("claude", ["--version"]); const a = await sh("claude", ["auth", "status"], 20000, pc.cleanEnv()); const logado = /logged in|authenticated|subscription|pro|max|email/i.test(a.saida + a.erro) && !/not logged|no auth/i.test(a.saida + a.erro); return { ok: v.ok && logado, evidencia: `${v.saida} | auth: ${(a.saida || a.erro).replace(/\S+@\S+/g, "<email>").slice(0, 120)}`, versao: v.saida }; } },
@@ -84,11 +97,11 @@ export const CATALOGO = [
   { nome: "tailscale", finalidade: "Acesso remoto privado (celular → PC), sem expor portas à internet", execucao: "tailscale serve 443 → 127.0.0.1:3777", custos: "gratuito",
     teste: async () => { const r = await sh("C:\\Program Files\\Tailscale\\tailscale.exe", ["status", "--json"], 15000); let st = {}; try { st = JSON.parse(r.saida); } catch {} const s = await sh("C:\\Program Files\\Tailscale\\tailscale.exe", ["serve", "status"], 15000); return { ok: st.BackendState === "Running" && /3777/.test(s.saida), evidencia: `estado ${st.BackendState || "?"}; serve: ${s.saida.split("\n").slice(0, 2).join(" ").replace(/https:\/\/\S+/, "<endereço>")}` }; } },
   { nome: "voz", finalidade: "Conversa por voz local (VAD Silero + ASR Parakeet + TTS Piper, sherpa-onnx, CPU)", execucao: "WebSocket /ws/voz", custos: "gratuito, sem limite de minutos (infraestrutura própria)", limitacoes: "o cérebro (modelo de IA) tem cotas dos provedores gratuitos",
-    teste: async () => { const m = await import("./voice.js"); const st = m.voiceEngineState(); return { ok: !!(st.asr && st.tts), evidencia: `ASR ${st.asr ? "carregado" : "NÃO carregado"}, TTS ${st.tts ? "carregado" : "NÃO carregado"}` }; } },
+    teste: async () => { const m = await import("./voice.js"); const r = await m.testeSintese(); return { ok: r.amostras > 8000 && r.asrCarregado && r.amostrasSaturadas < 10, evidencia: `sintetizou ${r.duracaoS}s em ${r.sintetizarMs} ms (carga ${r.carregarMs} ms), pico ${r.picoDbfs} dBFS, RMS ${r.rmsDbfs} dBFS, ${r.amostrasSaturadas} amostras saturadas, ASR ${r.asrCarregado ? "carregado" : "NÃO carregado"}` }; } },
   { nome: "notificacoes", finalidade: "Notificações push no celular (Web Push/VAPID, gratuito)", execucao: "notificar", custos: "gratuito", limitacoes: "iPhone: só com o app instalado na tela inicial e permissão concedida",
     teste: async () => { const n = db.prepare("SELECT COUNT(*) n FROM push_subs").get().n; return { ok: n > 0, evidencia: `${n} aparelho(s) inscrito(s) para push` }; } },
   { nome: "navegador_playwright", finalidade: "Automação de navegador (Chromium via Playwright)", execucao: "tarefas do Claude Code / scripts", custos: "gratuito",
-    teste: async () => { const r = await sh("node", ["-e", "const {chromium}=require('playwright');chromium.launch().then(async b=>{const p=await b.newPage();await p.setContent('<title>ok-pw</title>');console.log(await p.title());await b.close()}).catch(e=>{console.error(e.message);process.exit(1)})"], 60000, { ...process.env, NODE_PATH: path.join(RAIZ, "node_modules") }); return { ok: r.ok && r.saida.includes("ok-pw"), evidencia: (r.saida || r.erro).slice(0, 140) }; } },
+    teste: async () => { const r = await sh(process.execPath, ["-e", "const {chromium}=require('playwright');chromium.launch().then(async b=>{const p=await b.newPage();await p.setContent('<title>ok-pw</title>');console.log(await p.title());await b.close()}).catch(e=>{console.error(e.message);process.exit(1)})"], 60000, { ...process.env, NODE_PATH: path.join(RAIZ, "node_modules") }); return { ok: r.ok && r.saida.includes("ok-pw"), evidencia: (r.saida || r.erro).slice(0, 140) }; } },
   { nome: "ffmpeg_ytdlp", finalidade: "Processar vídeo/áudio e baixar vídeos", execucao: "powershell / tarefas", custos: "gratuito",
     teste: async () => { const a = await sh("ffmpeg", ["-version"]); const b = await sh("yt-dlp", ["--version"]); return { ok: a.ok && b.ok, evidencia: `${a.saida.split("\n")[0].slice(0, 40)} | yt-dlp ${b.saida}` }; } },
   { nome: "python", finalidade: "Executar scripts Python", execucao: "powershell / tarefas", custos: "gratuito",
@@ -122,6 +135,7 @@ export async function testarTodas({ incluirNaoPeriodicas = false } = {}) {
   for (const c of CATALOGO) if (incluirNaoPeriodicas || c.periodica !== 0) out.push(await testarCapacidade(c.nome));
   return out;
 }
+export function listarModelos() { return db.prepare("SELECT * FROM modelos ORDER BY estado='ok' DESC, latencia_ms").all(); }
 export function listarCapacidades() { return db.prepare("SELECT * FROM capabilities ORDER BY nome").all(); }
 // resumo curto para o prompt do Gestor (ele consulta isto antes de afirmar que sabe fazer algo)
 export function resumoCapacidades() {

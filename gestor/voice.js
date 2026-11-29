@@ -48,7 +48,9 @@ export function warmEngines() {
     asrWorker.postMessage({ type: "load", cfg: { fimSilencioMs: CFG.fimSilencioMs, threads: CFG.threadsAsr } });
   }
   if (!ttsReady) {
-    const dir = fs.readdirSync(MODELS).find(d => d.startsWith("vits-piper") && d.includes(CFG.voz)) || fs.readdirSync(MODELS).find(d => d.startsWith("vits-piper"));
+    // prefere o modelo fp32 (sem "-int8"): o int8 tem piso de ruído ~8 dB mais alto (chiado) e é 3x mais lento na CPU
+    const ds = fs.readdirSync(MODELS).filter(d => d.startsWith("vits-piper")).sort((a, b) => a.includes("int8") - b.includes("int8"));
+    const dir = ds.find(d => d.includes(CFG.voz)) || ds[0];
     const tdir = path.join(MODELS, dir);
     const onnx = fs.readdirSync(tdir).find(f => f.endsWith(".onnx"));
     ttsReady = sherpa.OfflineTts.createAsync({ model: { vits: { model: path.join(tdir, onnx), tokens: path.join(tdir, "tokens.txt"), dataDir: path.join(tdir, "espeak-ng-data") }, numThreads: 2, provider: "cpu" }, maxNumSentences: 1 })
@@ -195,6 +197,18 @@ class VoiceSession {
     this.ttsChain = this.ttsChain.then(async () => {
       if (epoch !== this.epoch) return;
       const t0 = Date.now();
+      // Voz do navegador (Web Speech API, voz local gratuita do sistema): envia só o texto da frase
+      if (this.ttsNavegador) {
+        if (this.metr.fimFala && !this.metr.primeiroAudio) {
+          this.metr.primeiroAudio = Date.now() - this.metr.fimFala;
+          this.send({ type: "metrics", ...this.metr, ttsMs: 0 });
+        }
+        this.falandoTexto = (this.falandoTexto + " " + t).slice(-600);
+        this.tocando = true;
+        if (this.state !== "falando") this.setState("falando");
+        this.send({ type: "say", epoch, text: t });
+        return;
+      }
       const { pcm, sampleRate } = await synth(t);
       if (epoch !== this.epoch) return;
       if (this.metr.fimFala && !this.metr.primeiroAudio) {
@@ -308,7 +322,7 @@ export function attachVoice(server, { authenticate }) {
       ws.on("message", (data, isBinary) => {
         if (isBinary) return s.audio(data);
         let m; try { m = JSON.parse(data.toString()); } catch { return; }
-        if (m.type === "start") s.start();
+        if (m.type === "start") { s.ttsNavegador = m.tts === "navegador"; s.start(); }
         else if (m.type === "playback_end") s.playbackEnded(m.epoch);
         else if (m.type === "interrupt") s.interromper("botão");
         else if (m.type === "text" && m.text) { if (s.ocupado()) s.interromper("texto"); s.turno(String(m.text).slice(0, 4000), { canal: "voz" }); }
@@ -326,4 +340,20 @@ export function attachVoice(server, { authenticate }) {
     }
   }, 15000).unref();
   return wss;
+}
+
+// Teste real do motor de voz (catálogo de capacidades): carrega os modelos e sintetiza uma frase,
+// medindo duração, tempo de síntese e sinais de chiado/saturação (amostras no limite = clipping).
+export async function testeSintese(texto = "Teste de voz do Gestor da Jays Co.") {
+  const t0 = Date.now();
+  await warmEngines();
+  const tCarga = Date.now() - t0;
+  const t1 = Date.now();
+  const { pcm, sampleRate } = await synth(texto);
+  const tSint = Date.now() - t1;
+  let pico = 0, soma = 0, clip = 0;
+  for (const v of pcm) { const a = Math.abs(v); if (a > pico) pico = a; soma += v * v; if (a >= 32700) clip++; }
+  const rms = Math.sqrt(soma / Math.max(1, pcm.length));
+  if (!activeSession) scheduleUnload();
+  return { amostras: pcm.length, taxa: sampleRate, duracaoS: +(pcm.length / sampleRate).toFixed(2), carregarMs: tCarga, sintetizarMs: tSint, picoDbfs: +(20 * Math.log10(pico / 32768 || 1e-9)).toFixed(1), rmsDbfs: +(20 * Math.log10(rms / 32768 || 1e-9)).toFixed(1), amostrasSaturadas: clip, asrCarregado: !!asrWorker };
 }

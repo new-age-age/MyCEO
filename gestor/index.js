@@ -18,7 +18,8 @@ import { attachVoice, warmEngines, voiceEngineState, voiceModelsPresent, configu
 import { initMCP, mcpStatus } from "./mcp.js";
 import { systemStats } from "./pc.js";
 import { SEED } from "./seed.js";
-import { iniciarMonitor, listarCapacidades, testarCapacidade, testarTodas } from "./capacidades.js";
+import { iniciarMonitor, listarCapacidades, testarCapacidade, testarTodas, listarModelos } from "./capacidades.js";
+import { conferirPublicacaoAoIniciar, listAutodev } from "./autodev.js";
 
 export function mountGestor(app, server, { config, auth }) {
   const g = config.gestor || {};
@@ -30,6 +31,7 @@ export function mountGestor(app, server, { config, auth }) {
   setGestorRunner((prompt, ctx) => gestorHeadless(prompt, ctx));
   startScheduler();
   if (!process.env.GESTOR_SEM_MONITOR) iniciarMonitor();
+  conferirPublicacaoAoIniciar(Number(process.env.JAYS_PORT) || config.port || 3777);
   initMCP(config.mcpServers || {}).then(r => Object.keys(r).length && console.log("  MCP:", JSON.stringify(r)));
   attachVoice(server, { authenticate: req => auth.authenticate(req) });
   console.log(`  Gestor: ${nSkills} competências, ${mem.listProjects().length} projetos, ${rec} tarefa(s) retomada(s), voz ${voiceModelsPresent() ? "pronta" : "SEM MODELOS"}`);
@@ -41,6 +43,8 @@ export function mountGestor(app, server, { config, auth }) {
 
   // ---------- Catálogo de capacidades (comprovadas por teste) ----------
   r.get("/capacidades", wrap((req, res) => ok(res, listarCapacidades())));
+  r.get("/modelos", wrap((req, res) => ok(res, listarModelos())));
+  r.get("/autodesenvolvimento", wrap((req, res) => ok(res, listAutodev(20))));
   r.post("/capacidades/testar", wrap(async (req, res) => ok(res, req.body?.nome ? await testarCapacidade(String(req.body.nome)) : await testarTodas({ incluirNaoPeriodicas: !!req.body?.todas }))));
 
   // ---------- Estado geral ----------

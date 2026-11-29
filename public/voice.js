@@ -39,9 +39,12 @@
     if (ctx.state !== "running") ctx.resume().catch(() => {});
     if (player && player.paused) player.play().catch(() => {});
     const pcm = new Int16Array(buf, 8);
-    const ab = ctx.createBuffer(1, pcm.length, sr);
-    const ch = ab.getChannelData(0);
-    for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+    // Reamostra aqui (sinc) para a taxa do AudioContext: o Chrome/Edge converte 22 050→48 000 Hz por
+    // interpolação linear, que cria artefatos agudos (~-34 dB acima de 12 kHz) — o "chiado" do Piper.
+    const ch = reamostrar(pcm, sr, ctx.sampleRate);
+    suavizarBordas(ch, ctx.sampleRate);
+    const ab = ctx.createBuffer(1, ch.length, ctx.sampleRate);
+    ab.getChannelData(0).set(ch);
     const s = ctx.createBufferSource();
     s.buffer = ab; s.connect(gain);
     const t = Math.max(ctx.currentTime + 0.03, proximoTempo);
@@ -54,11 +57,97 @@
       if (!fontes.size) fimTimer = setTimeout(() => { if (!fontes.size) enviar({ type: "playback_end", epoch: epochAtual }); }, 120);
     };
   }
+  // ---------- Reamostragem de alta qualidade (sinc janelado Blackman, polifásico) ----------
+  const filtros = new Map();
+  const mdc = (a, b) => (b ? mdc(b, a % b) : a);
+  function reamostrar(pcm, de, para) {
+    const n0 = pcm.length;
+    if (de === para) { const o = new Float32Array(n0); for (let i = 0; i < n0; i++) o[i] = pcm[i] / 32768; return o; }
+    const g = mdc(de, para), L = para / g, M = de / g; // saída i ↔ entrada i*M/L
+    const Z = 24, fc = 0.94 * Math.min(1, para / de); // corte logo abaixo do Nyquist menor
+    let tab = filtros.get(de + ":" + para);
+    if (!tab) {
+      tab = new Float32Array(L * 2 * Z);
+      for (let ph = 0; ph < L; ph++) {
+        const frac = ph / L;
+        for (let t = 0; t < 2 * Z; t++) {
+          const d = frac - (t - Z + 1); // distância (em amostras de entrada) até o tap
+          const x = Math.PI * fc * d;
+          const sinc = d === 0 ? 1 : Math.sin(x) / x;
+          const w = Math.abs(d) >= Z ? 0 : 0.42 + 0.5 * Math.cos(Math.PI * d / Z) + 0.08 * Math.cos(2 * Math.PI * d / Z);
+          tab[ph * 2 * Z + t] = fc * sinc * w / 32768;
+        }
+      }
+      filtros.set(de + ":" + para, tab);
+    }
+    const n = Math.floor(n0 * L / M), out = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const pos = i * M, k = Math.floor(pos / L), ph = pos - k * L, base = ph * 2 * Z;
+      let acc = 0;
+      for (let t = 0, j = k - Z + 1; t < 2 * Z; t++, j++) if (j >= 0 && j < n0) acc += pcm[j] * tab[base + t];
+      out[i] = acc;
+    }
+    return out;
+  }
+  // rampa de 3 ms no início e no fim de cada frase: evita estalos entre trechos
+  function suavizarBordas(x, sr) {
+    const r = Math.min(Math.floor(sr * 0.003), x.length >> 1);
+    for (let i = 0; i < r; i++) { const g = i / r; x[i] *= g; x[x.length - 1 - i] *= g; }
+  }
+
   function pararAudio(epoch) {
     stopEpoch = Math.max(stopEpoch, epoch || epochAtual);
     for (const s of fontes) try { s.stop(); } catch {}
     fontes.clear(); proximoTempo = 0;
     if (gain) gain.gain.value = 1;
+    pararNavegador();
+  }
+
+  // ---------- Voz do navegador (Web Speech API, voz local gratuita do sistema, ex.: Microsoft Maria pt-BR) ----------
+  // Usada no PC. iPhone e o app Android continuam com a voz do PC (Piper), que já funciona neles.
+  const TEM_WEBSPEECH = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
+  let vozLocal = null, falasPendentes = 0, usarNavegador = false;
+  const PREFERE_NAVEGADOR = (() => { try { return localStorage.getItem("jays.voz") === "navegador"; } catch { return false; } })();
+  function escolherVoz() {
+    const vs = TEM_WEBSPEECH ? speechSynthesis.getVoices() : [];
+    const pt = vs.filter(v => /^pt[-_]BR/i.test(v.lang) && v.localService);
+    return pt.find(v => /maria/i.test(v.name)) || pt.find(v => /francisca|thalita|antonio|daniel/i.test(v.name)) || pt[0] || null;
+  }
+  function carregarVozes(ms = 2000) {
+    return new Promise(res => {
+      if (!TEM_WEBSPEECH) return res(null);
+      const v = escolherVoz(); if (v) return res(v);
+      const fim = () => { speechSynthesis.removeEventListener("voiceschanged", tenta); res(escolherVoz()); };
+      const tenta = () => { if (escolherVoz()) { clearTimeout(t); fim(); } };
+      speechSynthesis.addEventListener("voiceschanged", tenta);
+      const t = setTimeout(fim, ms);
+    });
+  }
+  function falarNavegador(epoch, texto) {
+    if (epoch <= stopEpoch) return; // resposta interrompida: descarta
+    epochAtual = epoch;
+    const u = new SpeechSynthesisUtterance(texto);
+    if (vozLocal) u.voice = vozLocal;
+    u.lang = "pt-BR"; u.rate = 1.05; u.pitch = 1; u.volume = 1;
+    falasPendentes++;
+    clearTimeout(fimTimer);
+    const acabou = () => {
+      falasPendentes = Math.max(0, falasPendentes - 1);
+      if (!falasPendentes) fimTimer = setTimeout(() => { if (!falasPendentes) enviar({ type: "playback_end", epoch: epochAtual }); }, 120);
+    };
+    u.onend = acabou;
+    u.onerror = e => {
+      // "synthesis-failed"/"audio-hardware": o aparelho não tem saída de som (alto-falante/fone desconectado)
+      if (e.error === "synthesis-failed" || e.error === "audio-hardware") $("homeSub").textContent = "⚠ Sem saída de som neste aparelho: conecte um alto-falante ou fone. A resposta está escrita abaixo.";
+      acabou();
+    };
+    if (speechSynthesis.paused) speechSynthesis.resume();
+    speechSynthesis.speak(u);
+  }
+  function pararNavegador() {
+    if (!TEM_WEBSPEECH) return;
+    falasPendentes = 0;
+    try { speechSynthesis.cancel(); } catch {}
   }
 
   function enviar(o) { try { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); } catch {} }
@@ -68,7 +157,7 @@
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(`${proto}//${location.host}/ws/voz`);
     ws.binaryType = "arraybuffer";
-    ws.onopen = () => { tentativas = 0; enviar({ type: "start" }); };
+    ws.onopen = () => { tentativas = 0; enviar(usarNavegador ? { type: "start", tts: "navegador" } : { type: "start" }); };
     ws.onmessage = ev => {
       if (typeof ev.data !== "string") return tocar(ev.data);
       const m = JSON.parse(ev.data);
@@ -80,8 +169,9 @@
         case "assistant_delta": botTexto += m.text; mostrarBot(botTexto); break;
         case "assistant_done": if (m.text && !botTexto) mostrarBot(m.text); break;
         case "skills": $("liveSkills").textContent = "Competências: " + m.skills.join(" · "); break;
-        case "duck": if (gain) gain.gain.setTargetAtTime(0.25, ctx.currentTime, 0.03); break;
-        case "unduck": if (gain) gain.gain.setTargetAtTime(1, ctx.currentTime, 0.05); break;
+        case "say": falarNavegador(m.epoch, m.text); break;
+        case "duck": if (usarNavegador && speechSynthesis.speaking) speechSynthesis.pause(); if (gain) gain.gain.setTargetAtTime(0.25, ctx.currentTime, 0.03); break;
+        case "unduck": if (usarNavegador && speechSynthesis.paused) speechSynthesis.resume(); if (gain) gain.gain.setTargetAtTime(1, ctx.currentTime, 0.05); break;
         case "stop_audio": pararAudio(m.epoch - 1 >= 0 ? m.epoch - 1 : 0); stopEpoch = Math.max(stopEpoch, m.epoch - 1); break;
         case "notice": botTexto = m.text; mostrarBot(m.text); break;
         case "approval": window.JaysPainel?.refreshApprovals(); break;
@@ -112,7 +202,13 @@
     }
     ativo = true; setEstado("preparando");
     $("homeSub").textContent = "Conectando ao Gestor…";
+    // destrava a fala do navegador dentro do clique (exigência de gesto do usuário)
+    if (PREFERE_NAVEGADOR && TEM_WEBSPEECH && !IOS) try { speechSynthesis.cancel(); speechSynthesis.speak(Object.assign(new SpeechSynthesisUtterance(" "), { volume: 0 })); } catch {}
     try {
+      // padrão: voz Piper do PC. Voz do navegador só se ativada: localStorage.setItem("jays.voz","navegador")
+      vozLocal = IOS || !PREFERE_NAVEGADOR ? null : await carregarVozes();
+      usarNavegador = !!vozLocal;
+      stopEpoch = 0; epochAtual = 0;
       if (navigator.audioSession) try { navigator.audioSession.type = "play-and-record"; } catch {}
       ctx = new (window.AudioContext || window.webkitAudioContext)();
       if (IOS) {
@@ -123,7 +219,16 @@
       const retomada = ctx.resume();
       ctx.onstatechange = () => { if (ativo && ctx && ctx.state !== "running" && ctx.state !== "closed") ctx.resume().catch(() => {}); };
       await retomada;
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+      const AUDIO = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+      stream = await navigator.mediaDevices.getUserMedia({ audio: AUDIO });
+      // "Mixagem estéreo"/"Stereo Mix" não é microfone: grava o próprio som do PC (o Gestor ouviria a si mesmo).
+      // Se for o padrão do Windows, troca por um microfone real; se não houver nenhum, avisa.
+      const LOOP = /mixagem est[ée]reo|stereo mix|what u hear|loopback/i;
+      if (LOOP.test(stream.getAudioTracks()[0]?.label || "")) {
+        const real = (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === "audioinput" && d.deviceId !== "default" && d.deviceId !== "communications" && !LOOP.test(d.label));
+        if (real) { stream.getTracks().forEach(t => t.stop()); stream = await navigator.mediaDevices.getUserMedia({ audio: { ...AUDIO, deviceId: { exact: real.deviceId } } }); }
+        else { stream.getTracks().forEach(t => t.stop()); stream = null; throw new Error("Nenhum microfone conectado a este computador (só existe a \"Mixagem estéreo\"). Conecte um fone com microfone ou use o celular."); }
+      }
       // no iOS, abrir o microfone pode suspender o áudio: retoma de novo
       try { await ctx.resume(); } catch {}
       if (player) player.play().catch(() => {});
@@ -154,6 +259,7 @@
     try { if (player) { player.pause(); player.srcObject = null; } } catch {}
     try { ctx?.close(); } catch {}
     try { wakeLock?.release(); } catch {}
+    pararNavegador();
     node = src = stream = ctx = gain = wakeLock = saida = player = null;
     fontes.clear();
   }
@@ -199,6 +305,13 @@
         if (ev.type === "delta") { botTexto += ev.text; mostrarBot(botTexto); }
         else if (ev.type === "error") mostrarBot("⚠ " + ev.error);
       }
+    }
+    // fora da conversa por voz, a resposta digitada também é falada com a voz local do navegador
+    if (PREFERE_NAVEGADOR && TEM_WEBSPEECH && !IOS && botTexto.trim()) {
+      vozLocal = vozLocal || await carregarVozes();
+      const limpo = botTexto.replace(/```[\s\S]*?```/g, " ").replace(/https?:\/\/\S+/g, "o link").replace(/\[(.*?)\]\(.*?\)/g, "$1").replace(/[*_#`>|~]/g, "").replace(/\s+/g, " ").trim();
+      pararNavegador(); stopEpoch = 0;
+      for (const frase of limpo.match(/[^.!?…]+[.!?…]*\s*/g) || [limpo]) if (frase.trim()) falarNavegador(1, frase.trim());
     }
   });
 
