@@ -12,7 +12,9 @@
     return j;
   };
   const quando = t => t ? new Date(t).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "-";
-  const TAG = { concluida: "ok", falhou: "bad", cancelada: "bad", interrompida: "bad", executando: "run", verificando: "run", fila: "warn", aguardando: "warn" };
+  const TAG = { concluida: "ok", falhou: "bad", cancelada: "bad", interrompida: "bad", bloqueada: "bad", nao_confirmada: "warn", executando: "run", verificando: "run", enviada: "run", recebida: "run", fila: "warn", aguardando: "warn", aguardando_execucao: "warn", aguardando_modelo: "warn" };
+  // nomes dos estados reais registrados pelo backend (a tela nunca mostra um estado que o backend não registrou)
+  const NOME_ESTADO = { fila: "Na fila", aguardando_execucao: "Aguardando execução", enviada: "Enviada", recebida: "Recebida", executando: "Em execução", aguardando: "Aguardando autorização", aguardando_modelo: "Aguardando modelo", verificando: "Em validação", concluida: "Concluída e verificada", nao_confirmada: "Não confirmada", falhou: "Falhou", bloqueada: "Bloqueada", cancelada: "Cancelada", interrompida: "Interrompida" };
 
   // ---------- Indicadores ----------
   let online = false;
@@ -116,10 +118,10 @@
       <form class="pform" data-form="tarefa"><select name="executor"><option value="claude">Claude Code</option><option value="codex">Codex</option><option value="powershell">PowerShell</option></select>
       <textarea name="objetivo" rows="2" placeholder="O que deve ser feito (instrução completa)" required></textarea><input name="diretorio" placeholder="Pasta do projeto (opcional)" />
       <input name="verificacao" placeholder="Comando de verificação (opcional, ex.: npm test)" /><button class="pbtn primary">Criar tarefa</button></form>
-      ${ts.map(t => `<div class="row"><div class="t"><span class="tag ${TAG[t.estado] || ""}">${esc(t.estado)}</span>${esc(t.titulo)}</div>
+      ${ts.map(t => `<div class="row"><div class="t"><span class="tag ${TAG[t.estado] || ""}">${esc(NOME_ESTADO[t.estado] || t.estado)}</span>${esc(t.titulo)}</div>
         <div class="m">${esc(t.executor)} · ${quando(t.criado)} · tentativas ${t.tentativas}/${t.max_tentativas} · ${esc(t.id)}</div>
         <div class="m">${esc(t.progresso)}</div>${t.veredito ? `<div class="m">${esc(t.veredito)}</div>` : ""}
-        <div class="acts"><button data-act="tarefa-ver" data-id="${t.id}">Detalhes</button>${["fila", "executando", "verificando", "aguardando"].includes(t.estado) ? `<button class="danger" data-act="tarefa-cancelar" data-id="${t.id}">Cancelar</button>` : `<button data-act="tarefa-instruir" data-id="${t.id}">Nova instrução</button>`}</div>
+        <div class="acts"><button data-act="tarefa-ver" data-id="${t.id}">Detalhes</button>${["fila", "aguardando_execucao", "enviada", "recebida", "executando", "verificando", "aguardando", "aguardando_modelo"].includes(t.estado) ? `<button class="danger" data-act="tarefa-cancelar" data-id="${t.id}">Cancelar</button>` : `<button data-act="tarefa-instruir" data-id="${t.id}">Nova instrução</button>`}</div>
         <div id="det-${t.id}"></div></div>`).join("") || '<p class="hint">Nenhuma tarefa ainda.</p>'}`;
     },
     async projetos() {

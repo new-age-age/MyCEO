@@ -79,6 +79,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // hedgeMs, o próximo da fila é acionado em paralelo; vence quem responder primeiro.
 // Eventos: {type:"text",delta} | {type:"tool_calls",calls} | {type:"done",model}
 export async function* streamChat({ messages, tools, signal, maxTokens, modelos, canal }) {
+  // MODO DE TESTE (só com a variável GESTOR_LLM_FAKE, usada pela instância de testes na porta 3778):
+  // respostas roteirizadas para provar o comportamento do backend com um modelo que mente ou falha.
+  if (process.env.GESTOR_LLM_FAKE && canal !== "fundo") { yield* respostaFalsa(); return; }
   const lista = ordenar(modelos || (canal === "voz" ? CFG.modelosVoz : CFG.modelos));
   const hedgeMs = canal === "voz" ? (CFG.hedgeVozMs ?? 2500) : (CFG.hedgeMs ?? 6000);
   const limite = CFG.primeiroTokenMs?.[lista.length - 1] ?? 60000;
@@ -141,6 +144,18 @@ export async function* streamChat({ messages, tools, signal, maxTokens, modelos,
     signal?.removeEventListener("abort", onAbort);
     for (const a of ativos) a.ctl.abort();
   }
+}
+
+async function* respostaFalsa() {
+  const fs = await import("fs");
+  const arq = process.env.GESTOR_LLM_FAKE;
+  let fila = []; try { fila = JSON.parse(fs.readFileSync(arq, "utf8")); } catch {}
+  const r = fila.shift() || { text: "(roteiro de teste vazio)" };
+  fs.writeFileSync(arq, JSON.stringify(fila));
+  if (r.falha) throw new Error(r.falha);
+  if (r.text) for (const pedaco of r.text.match(/\S+\s*/g) || []) yield { type: "text", delta: pedaco };
+  if (r.tool_calls) yield { type: "tool_calls", calls: r.tool_calls.map((c, i) => ({ id: "fake_" + Date.now() + "_" + i, type: "function", function: { name: c.name, arguments: JSON.stringify(c.args || {}) } })) };
+  yield { type: "done", model: "teste/roteiro" };
 }
 
 // Chamada simples (sem stream) para tarefas de fundo: resumos, extração, revisão

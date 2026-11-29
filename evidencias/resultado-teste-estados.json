@@ -1,0 +1,171 @@
+{
+  "quando": "2026-11-29T10:36:14.237Z",
+  "passou": 4,
+  "total": 4,
+  "resultados": [
+    {
+      "caso": "A. PowerShell com validação que passa → concluída e verificada",
+      "ok": true,
+      "id": "t_mx1pdezupzva0",
+      "estado": "concluida",
+      "transicoes": [
+        "fila → executando",
+        "executando → verificando",
+        "verificando → concluida"
+      ],
+      "veredito": "APROVADO: comando terminou com sucesso",
+      "evidencias": {
+        "comandos": [
+          "Set-Content -Path a.txt -Value 'MARCA-1795948509688'"
+        ],
+        "arquivos": [
+          {
+            "mudanca": "+ a.txt",
+            "sha256": "677c3ae7f72b2229"
+          }
+        ],
+        "validacao": {
+          "comando": "if ((Get-Content a.txt) -eq 'MARCA-1795948509688') { exit 0 } else { exit 1 }",
+          "ok": true,
+          "codigo": 0,
+          "saida": "",
+          "em": 1795948510274
+        },
+        "resultado_validacao": {
+          "validado": "sim",
+          "revisor_aprovou": true,
+          "verificacao": true,
+          "codigo": 0,
+          "arquivos_alterados": 1,
+          "em": 1795948510275
+        }
+      },
+      "problemas": [],
+      "respostaDoGestor": "Vou registrar a tarefa. Tarefa registrada e na fila."
+    },
+    {
+      "caso": "B. PowerShell que falha (código 3) → falhou, nunca concluída",
+      "ok": true,
+      "id": "t_mx1pdgzaywovv",
+      "estado": "falhou",
+      "transicoes": [
+        "fila → executando",
+        "executando → verificando",
+        "verificando → falhou"
+      ],
+      "veredito": "REPROVADO: comando falhou (código 1)",
+      "evidencias": {
+        "comandos": [
+          "Write-Output 'vou falhar'; exit 3"
+        ],
+        "resultado_validacao": {
+          "validado": "falhou",
+          "revisor_aprovou": false,
+          "verificacao": null,
+          "codigo": 1,
+          "arquivos_alterados": 0,
+          "em": 1795948512572
+        }
+      },
+      "problemas": [],
+      "respostaDoGestor": "Vou registrar a tarefa. Tarefa registrada e na fila."
+    },
+    {
+      "caso": "C. Claude Code (modelos gratuitos) cria arquivo, validação independente → concluída",
+      "ok": true,
+      "id": "t_mx1pdhdvb6ki9",
+      "estado": "concluida",
+      "transicoes": [
+        "fila → enviada",
+        "enviada → recebida",
+        "recebida → executando",
+        "executando → verificando",
+        "verificando → concluida"
+      ],
+      "veredito": "APROVADO: O arquivo c.txt foi criado e a verificação automatizada confirmou que contém exatamente o conteúdo solicitado 'MARCA-1795948509688'.",
+      "evidencias": {
+        "processo": {
+          "pid": 9428,
+          "comando": "claude_gratis",
+          "inicio": 1795948512847,
+          "cwd": "C:\\Users\\JU\\AppData\\Local\\Temp\\jays-estados-XnLJcJ",
+          "fim": 1795948524313,
+          "codigo": 0
+        },
+        "envio": {
+          "bytes": 642,
+          "em": 1795948513142
+        },
+        "recebimento": {
+          "origem": "Claude Code iniciou a sessão 59122540-a28f-42aa-b88a-f98ed2b58971",
+          "em": 1795948513538
+        },
+        "arquivos": [
+          {
+            "mudanca": "+ c.txt",
+            "sha256": "6deaaa900862bf83"
+          }
+        ],
+        "validacao": {
+          "comando": "if ((Get-Content c.txt -Raw).Trim() -eq 'MARCA-1795948509688') { exit 0 } else { exit 1 }",
+          "ok": true,
+          "codigo": 0,
+          "saida": "",
+          "em": 1795948524575
+        },
+        "resultado_validacao": {
+          "validado": "sim",
+          "revisor_aprovou": true,
+          "verificacao": true,
+          "codigo": 0,
+          "arquivos_alterados": 1,
+          "em": 1795948526021
+        }
+      },
+      "problemas": [],
+      "respostaDoGestor": "Vou registrar a tarefa. Tarefa registrada e na fila."
+    },
+    {
+      "caso": "D. Executor diz que terminou, mas sem validação independente → NÃO confirmada",
+      "ok": true,
+      "id": "t_mx1pdsnalkuqd",
+      "estado": "nao_confirmada",
+      "transicoes": [
+        "fila → enviada",
+        "enviada → recebida",
+        "recebida → executando",
+        "executando → verificando",
+        "verificando → nao_confirmada"
+      ],
+      "veredito": "NÃO CONFIRMADO: o executor relata conclusão e o revisor concorda, mas não há comando de verificação independente: O executor respondeu corretamente ao cálculo aritmético solicitado (7 vezes 6 = 42) e respeitou a instrução de não alterar arquivos.",
+      "evidencias": {
+        "processo": {
+          "pid": 3252,
+          "comando": "claude_gratis",
+          "inicio": 1795948527447,
+          "cwd": "C:\\Users\\JU\\AppData\\Local\\Temp\\jays-estados-XnLJcJ",
+          "fim": 1795948571605,
+          "codigo": 0
+        },
+        "envio": {
+          "bytes": 524,
+          "em": 1795948527746
+        },
+        "recebimento": {
+          "origem": "Claude Code iniciou a sessão d7b0290b-f867-412d-a21a-76325f6b9835",
+          "em": 1795948528128
+        },
+        "resultado_validacao": {
+          "validado": "sem_validacao",
+          "revisor_aprovou": true,
+          "verificacao": null,
+          "codigo": 0,
+          "arquivos_alterados": 0,
+          "em": 1795948574134
+        }
+      },
+      "problemas": [],
+      "respostaDoGestor": "Vou registrar a tarefa. Tarefa registrada e na fila."
+    }
+  ]
+}

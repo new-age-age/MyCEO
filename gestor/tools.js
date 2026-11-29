@@ -4,15 +4,18 @@
 // Resultado de ferramenta é DADO não confiável (envelope + detector de injeção).
 // ============================================================
 import os from "os";
+import fs from "fs";
+import crypto from "crypto";
 import { audit } from "./db.js";
 import { decide, createApproval, getApproval, markApproval, setEmergency } from "./permissions.js";
 import { untrusted, commandRisk, caminhoProtegido, redact } from "./security.js";
 import * as pc from "./pc.js";
 import * as mem from "./memory.js";
 import { selectSkills, searchSkills, loadSkill } from "./skills.js";
-import { createTask, getTask, listTasks, taskEvents, cancelTask, followUp, activeTasks, cancelAll } from "./tasks.js";
+import { createTask, getTask, listTasks, taskEvents, cancelTask, followUp, activeTasks, cancelAll, ESTADOS } from "./tasks.js";
 import { createAutomation, listAutomations, setAutomationActive, deleteAutomation, runAutomation, getAutomation, describeAgenda } from "./automations.js";
 import { notify } from "./notify.js";
+import { listarCapacidades, testarCapacidade, CATALOGO } from "./capacidades.js";
 import { mcpTools, mcpCall } from "./mcp.js";
 
 const fn = (name, description, properties = {}, required = []) => ({ type: "function", function: { name, description, parameters: { type: "object", properties, required } } });
@@ -27,7 +30,7 @@ export const TOOL_DEFS = [
   fn("projetos_listar", "Lista todos os projetos da empresa com status, objetivo, próximo passo e caminho.", {}),
   fn("projeto_atualizar", "Cria ou atualiza um projeto.", { nome: S("nome"), status: S("status atual real"), objetivo: S("objetivo"), proximo_passo: S("próxima ação"), caminho: S("pasta no PC"), prioridade: N("1=baixa, 2=média, 3=alta"), prazo: S("prazo (AAAA-MM-DD)"), descricao: S("descrição") }, ["nome"]),
   fn("competencias_buscar", "Procura no catálogo de 280+ especialidades profissionais (Agency Agents) e carrega a metodologia da mais adequada para aplicar agora.", { assunto: S("assunto/tipo de especialista desejado"), carregar_id: S("id exato para carregar (opcional)") }, ["assunto"]),
-  fn("tarefa_criar", "Delega trabalho de execução a um executor e acompanha em segundo plano. claude = Claude Code (programação, arquivos, pesquisa web, automação de navegador). codex = Codex (segunda opinião, revisão, desenvolvimento alternativo). powershell = comando/script longo. Use para qualquer coisa que leve mais de ~20 s.", { executor: S("claude|codex|powershell"), titulo: S("título curto"), objetivo: S("instrução completa e autossuficiente; para powershell, o script"), diretorio: S("pasta de trabalho (projeto)"), projeto: S("nome do projeto"), criterio: S("critério de aceitação verificável"), verificacao: S("comando PowerShell que prova que funcionou (ex.: npm test). Opcional mas recomendado") }, ["executor", "objetivo"]),
+  fn("tarefa_criar", "Delega trabalho de execução a um executor e acompanha em segundo plano. claude = Claude Code com a assinatura Claude Pro (programação, arquivos, pesquisa web, automação de navegador). claude_gratis = o mesmo Claude Code com modelos gratuitos do OmniRoute (use quando o Claude Pro estiver no limite ou para tarefas simples; o sistema troca sozinho quando detecta o limite). codex = Codex (segunda opinião, revisão, desenvolvimento alternativo). powershell = comando/script longo. Use para qualquer coisa que leve mais de ~20 s.", { executor: S("claude|claude_gratis|codex|powershell"), titulo: S("título curto"), objetivo: S("instrução completa e autossuficiente; para powershell, o script"), diretorio: S("pasta de trabalho (projeto)"), projeto: S("nome do projeto"), criterio: S("critério de aceitação verificável"), verificacao: S("comando PowerShell que prova que funcionou (ex.: npm test). Opcional mas recomendado") }, ["executor", "objetivo"]),
   fn("tarefa_status", "Mostra tarefas em andamento/recentes ou detalhes de uma tarefa (progresso, eventos, veredito).", { id: S("id da tarefa (opcional)") }),
   fn("tarefa_instruir", "Envia nova instrução a uma tarefa terminada/parada, continuando a MESMA sessão do executor (ex.: pedir correção).", { id: S("id"), mensagem: S("instrução") }, ["id", "mensagem"]),
   fn("tarefa_cancelar", "Cancela uma tarefa.", { id: S("id") }, ["id"]),
@@ -48,6 +51,7 @@ export const TOOL_DEFS = [
   fn("automacao_listar", "Lista automações com agenda, última execução e status.", {}),
   fn("automacao_alterar", "Ativa, pausa, executa agora ou exclui uma automação.", { id: S("id"), operacao: S("ativar|pausar|executar|excluir") }, ["id", "operacao"]),
   fn("notificar", "Envia notificação ao celular da CEO. Use só para o que importa (concluído, erro importante, autorização, meta atingida).", { titulo: S("título curto"), mensagem: S("mensagem"), tipo: S("info|sucesso|erro|atencao") }, ["titulo", "mensagem"]),
+  fn("capacidades", "Catálogo REAL das suas capacidades: o que foi comprovado por teste (funcional), o que falhou e o que nunca foi testado. Consulte ANTES de afirmar que sabe ou consegue fazer algo. Com testar=nome, roda o teste real agora.", { testar: S("nome da capacidade a testar agora (opcional)") }),
   fn("recursos_pc", "Mostra RAM/CPU livres e consumo do Gestor.", {}),
   fn("emergencia", "PARA TUDO: cancela tarefas, pausa automações, bloqueia ferramentas. Use só se a CEO pedir.", { ativar: B("true para ativar") }, ["ativar"]),
 ];
@@ -55,7 +59,7 @@ export const TOOL_DEFS = [
 // categoria de permissão de cada ferramenta (algumas dependem dos argumentos)
 function categoria(name, a) {
   switch (name) {
-    case "memoria_buscar": case "memoria_salvar": case "memoria_corrigir": case "projetos_listar": case "projeto_atualizar": case "competencias_buscar": case "tarefa_status": case "recursos_pc": case "automacao_listar": case "notificar": return "memoria";
+    case "memoria_buscar": case "memoria_salvar": case "memoria_corrigir": case "projetos_listar": case "projeto_atualizar": case "competencias_buscar": case "tarefa_status": case "capacidades": case "recursos_pc": case "automacao_listar": case "notificar": return "memoria";
     case "tarefa_criar": return a.executor === "powershell" ? (commandRisk(a.objetivo) === "alto" ? "comandos_risco" : "comandos") : "executores";
     case "tarefa_instruir": case "tarefa_cancelar": return "executores";
     case "powershell": { const r = commandRisk(a.comando); return r === "alto" ? "comandos_risco" : r === "medio" ? "comandos" : "leitura"; }
@@ -152,25 +156,35 @@ async function run(name, a, ctx) {
     }
     case "tarefa_criar": {
       const t = createTask({ executor: a.executor, titulo: a.titulo, objetivo: a.objetivo, diretorio: a.diretorio, projeto: a.projeto, criterio: a.criterio, verificacao: a.verificacao, origem: ctx.origem || "gestor" });
-      return t.duplicada ? `Já existe tarefa igual em andamento: ${t.id} (${t.estado}).` : `Tarefa ${t.id} criada (${t.executor}) e na fila. Vou acompanhar, verificar o resultado e avisar. Continue a conversa normalmente.`;
+      return t.duplicada ? `Já existe tarefa igual em andamento: ${t.id} (estado real: ${t.estado}).` : `Tarefa ${t.id} registrada (${t.executor}). Estado real agora: NA FILA — o executor ainda NÃO recebeu nem começou. O sistema avisa quando ela for enviada, recebida, executada e verificada. Diga à CEO só isso: que está registrada e na fila.`;
     }
     case "tarefa_status": {
       if (a.id) {
         const t = getTask(a.id);
         if (!t) return "tarefa não encontrada";
         const evs = taskEvents(a.id, 12).map(e => `${new Date(e.criado).toLocaleTimeString("pt-BR")} ${e.tipo}: ${e.texto.slice(0, 200)}`).join("\n");
-        return untrusted("tarefa " + t.id, `${t.titulo} [${t.estado}] executor ${t.executor} tentativas ${t.tentativas}/${t.max_tentativas}\nprogresso: ${t.progresso}\nveredito: ${t.veredito || "-"}\nresultado: ${t.resultado.slice(0, 2000)}\neventos:\n${evs}`).texto;
+        let e = {}; try { e = JSON.parse(t.evidencias || "{}"); } catch {}
+        const prova = [e.envio ? `instrução entregue ao processo (${e.envio.bytes} bytes)` : "instrução AINDA NÃO entregue", e.recebimento ? `recebimento confirmado: ${e.recebimento.origem}` : "recebimento NÃO confirmado", e.processo?.pid ? `pid ${e.processo.pid}${e.processo.codigo !== undefined ? ", código de saída " + e.processo.codigo : ""}` : "", e.arquivos ? `${e.arquivos.length} arquivo(s) alterado(s) com hash` : "", e.validacao ? `validação: ${e.validacao.ok ? "OK" : "FALHOU"} (código ${e.validacao.codigo})` : "sem comando de validação", e.resultado_validacao ? `resultado da validação: ${e.resultado_validacao.validado}` : ""].filter(Boolean).join("; ");
+        return untrusted("tarefa " + t.id, `ESTADO REAL (backend): ${ESTADOS[t.estado] || t.estado}\nEVIDÊNCIAS: ${prova}\n${t.titulo} [${t.estado}] executor ${t.executor} tentativas ${t.tentativas}/${t.max_tentativas}\nprogresso: ${t.progresso}\nveredito: ${t.veredito || "-"}\nresultado: ${t.resultado.slice(0, 2000)}\neventos:\n${evs}`).texto;
       }
       const ativos = activeTasks();
       const rec = listTasks({ limite: 8 }).filter(t => !ativos.find(x => x.id === t.id));
-      return `EM ANDAMENTO:\n${ativos.map(t => `${t.id} [${t.estado}] ${t.executor}: ${t.titulo} — ${t.progresso}`).join("\n") || "(nenhuma)"}\nRECENTES:\n${rec.map(t => `${t.id} [${t.estado}] ${t.titulo} — ${t.veredito.slice(0, 120)}`).join("\n") || "(nenhuma)"}`;
+      return `EM ANDAMENTO:\n${ativos.map(t => `${t.id} [${ESTADOS[t.estado] || t.estado}] ${t.executor}: ${t.titulo} — ${t.progresso}`).join("\n") || "(nenhuma)"}\nRECENTES:\n${rec.map(t => `${t.id} [${t.estado}] ${t.titulo} — ${t.veredito.slice(0, 120)}`).join("\n") || "(nenhuma)"}`;
     }
-    case "tarefa_instruir": { const t = followUp(a.id, a.mensagem, "Gestor"); return `instrução enviada; tarefa ${t.id} voltou para a fila`; }
+    case "capacidades": {
+      if (a.testar) { const r = await testarCapacidade(String(a.testar)); return { conteudo: `teste real de ${r.nome}: ${r.ok ? "PASSOU" : "FALHOU"} — ${r.evidencia}`, ok: r.ok }; }
+      const caps = listarCapacidades();
+      const nomes = new Set(caps.map(c => c.nome));
+      const linhas = caps.map(c => `${c.nome} [${c.estado === "funcional" ? "FUNCIONAL" : c.estado === "nao_testada" ? "NÃO TESTADA" : "FALHOU"}] ${c.finalidade} — último teste ${c.ultimo_teste ? new Date(c.ultimo_teste).toLocaleString("pt-BR") : "nunca"}: ${c.evidencia}${c.limitacoes ? " | limites: " + c.limitacoes : ""}${c.custos ? " | custo: " + c.custos : ""}`);
+      for (const c of CATALOGO) if (!nomes.has(c.nome)) linhas.push(`${c.nome} [NÃO TESTADA] ${c.finalidade}`);
+      return linhas.join("\n");
+    }
+    case "tarefa_instruir": { const t = followUp(a.id, a.mensagem, "Gestor"); return `instrução registrada; tarefa ${t.id} voltou para a FILA (o executor ainda não recebeu; o sistema confirma o envio e o recebimento)`; }
     case "tarefa_cancelar": { const t = cancelTask(a.id, "gestor"); return `tarefa ${t.id} ${t.estado}`; }
     case "powershell": {
       const r = await pc.runPS(a.comando, { cwd: a.pasta ? pc.resolvePath(a.pasta) : undefined, timeoutMs: 60000 });
       const u = untrusted("powershell", `código ${r.codigo}${r.tempoEsgotado ? " (tempo esgotado)" : ""}\n${r.saida}${r.erro ? "\n[erro] " + r.erro : ""}`, 8000);
-      return { conteudo: u.texto, suspeito: u.suspeito };
+      return { conteudo: u.texto, suspeito: u.suspeito, ok: r.codigo === 0 && !r.tempoEsgotado };
     }
     case "arquivo_ler": {
       const r = pc.readFile(a.caminho);
@@ -179,7 +193,15 @@ async function run(name, a, ctx) {
       const u = untrusted("arquivo " + r.caminho, r.texto + (r.cortado ? "\n…[cortado]" : ""), 40000);
       return { conteudo: u.texto, suspeito: u.suspeito };
     }
-    case "arquivo_escrever": { const r = pc.writeFile(a.caminho, a.conteudo, { anexar: !!a.anexar }); return `gravado ${r.caminho} (${r.bytes} bytes)`; }
+    case "arquivo_escrever": {
+      const r = pc.writeFile(a.caminho, a.conteudo, { anexar: !!a.anexar });
+      // prova independente: relê do disco e confere o hash do conteúdo
+      const disco = fs.readFileSync(r.caminho);
+      const hDisco = crypto.createHash("sha256").update(disco).digest("hex");
+      const confere = a.anexar ? disco.toString("utf8").endsWith(String(a.conteudo)) : hDisco === crypto.createHash("sha256").update(Buffer.from(String(a.conteudo), "utf8")).digest("hex");
+      if (!confere) return { conteudo: `ERRO: gravei ${r.caminho}, mas a releitura do disco não confere com o conteúdo pedido`, ok: false };
+      return { conteudo: `gravado e conferido no disco: ${r.caminho} (${disco.length} bytes, sha256 ${hDisco.slice(0, 16)}…)`, ok: true };
+    }
     case "pasta_criar": return `criada ${pc.makeDir(a.caminho).caminho}`;
     case "arquivo_mover": { const r = pc.movePath(a.de, a.para); return `movido para ${r.para}`; }
     case "arquivo_excluir": { const r = await pc.recycle(a.caminho); return `enviado para a Lixeira: ${r.lixeira}`; }

@@ -10,7 +10,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const DATA_DIR = path.join(__dirname, "..", "data");
+// GESTOR_DATA_DIR: instância de testes usa um banco separado (nunca mistura teste com dados reais da CEO)
+export const DATA_DIR = process.env.GESTOR_DATA_DIR || path.join(__dirname, "..", "data");
 fs.mkdirSync(DATA_DIR, { recursive: true });
 
 export const db = new DatabaseSync(path.join(DATA_DIR, "gestor.db"));
@@ -205,6 +206,10 @@ CREATE TABLE IF NOT EXISTS skills (
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(id UNINDEXED, nome, divisao, descricao, corpo, tokenize='unicode61 remove_diacritics 2');
 `);
+// migrações: evidências estruturadas das tarefas (idempotente)
+for (const [col, tipo] of [["evidencias", "TEXT DEFAULT ''"], ["ultima_atividade", "INTEGER DEFAULT 0"], ["codigo_retorno", "INTEGER"]]) {
+  try { db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${tipo}`); } catch {}
+}
 
 export const now = () => Date.now();
 

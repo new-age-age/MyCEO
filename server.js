@@ -15,7 +15,7 @@ import express from "express";
 import multer from "multer";
 import fs from "fs";
 import path from "path";
-import { spawn } from "child_process";
+import { spawn, execSync } from "child_process";
 import { fileURLToPath } from "url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -43,6 +43,12 @@ const SENHA = (CONFIG.senha || "").trim();
 // token antigo (cookie de antes do Gestor) — aceito uma vez e convertido em token de dispositivo
 const TOKEN = SENHA ? crypto.createHash("sha256").update("jays::" + SENHA).digest("hex") : "";
 const auth = createAuth({ senha: SENHA, legacyToken: TOKEN });
+
+// Saúde (sem login, só dados não sensíveis): usada pelo vigia independente e pela checagem pós-publicação
+const INICIO = Date.now();
+let VERSAO = "";
+try { VERSAO = execSync("git rev-parse --short HEAD", { cwd: __dirname, windowsHide: true }).toString().trim(); } catch {}
+app.get("/healthz", (req, res) => res.json({ ok: true, versao: VERSAO, uptimeS: Math.round((Date.now() - INICIO) / 1000) }));
 
 app.post("/api/login", auth.loginRoute);
 app.post("/api/logout", auth.logout);

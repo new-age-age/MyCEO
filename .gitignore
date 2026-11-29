@@ -18,3 +18,5 @@ models-download.log
 public/baixar/*.apk
 public/baixar/*.mobileconfig
 JaysCo-iPhone.mobileconfig
+evidencias/teste-data/
+evidencias/roteiro-llm.json

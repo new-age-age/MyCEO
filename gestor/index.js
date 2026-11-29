@@ -18,6 +18,7 @@ import { attachVoice, warmEngines, voiceEngineState, voiceModelsPresent, configu
 import { initMCP, mcpStatus } from "./mcp.js";
 import { systemStats } from "./pc.js";
 import { SEED } from "./seed.js";
+import { iniciarMonitor, listarCapacidades, testarCapacidade, testarTodas } from "./capacidades.js";
 
 export function mountGestor(app, server, { config, auth }) {
   const g = config.gestor || {};
@@ -28,6 +29,7 @@ export function mountGestor(app, server, { config, auth }) {
   const rec = recoverTasks();
   setGestorRunner((prompt, ctx) => gestorHeadless(prompt, ctx));
   startScheduler();
+  if (!process.env.GESTOR_SEM_MONITOR) iniciarMonitor();
   initMCP(config.mcpServers || {}).then(r => Object.keys(r).length && console.log("  MCP:", JSON.stringify(r)));
   attachVoice(server, { authenticate: req => auth.authenticate(req) });
   console.log(`  Gestor: ${nSkills} competências, ${mem.listProjects().length} projetos, ${rec} tarefa(s) retomada(s), voz ${voiceModelsPresent() ? "pronta" : "SEM MODELOS"}`);
@@ -36,6 +38,10 @@ export function mountGestor(app, server, { config, auth }) {
   const ok = (res, x) => res.json(x);
   const wrap = fn => async (req, res) => { try { await fn(req, res); } catch (e) { res.status(400).json({ error: e.message }); } };
   const quem = req => "ceo:" + (req.device?.nome || "app");
+
+  // ---------- Catálogo de capacidades (comprovadas por teste) ----------
+  r.get("/capacidades", wrap((req, res) => ok(res, listarCapacidades())));
+  r.post("/capacidades/testar", wrap(async (req, res) => ok(res, req.body?.nome ? await testarCapacidade(String(req.body.nome)) : await testarTodas({ incluirNaoPeriodicas: !!req.body?.todas }))));
 
   // ---------- Estado geral ----------
   r.get("/status", wrap(async (req, res) => ok(res, {
