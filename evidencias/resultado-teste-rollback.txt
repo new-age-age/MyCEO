@@ -1,0 +1,18 @@
+warning: in the working copy of 'server.js', LF will be replaced by CRLF the next time Git touches it
+anterior=1c608ecd quebrada=5d22caaf
+healthz depois: {"ok":true,"versao":"1c608ec","uptimeS":2}
+HEAD da c√≥pia agora: 1c608ec
+--- vigia.log
+2026-11-29T20:14:01 ROLLBACK: servidor caiu/travou 2 vez(es) logo apÛs a publicaÁ„o ó voltando de 5d22caaf53dc21260efb616404bead251043cf56 para 1c608ecd19027594cabf8847651780f28f54d34e
+--- publicacao.json
+Ôªø{
+    "id":  "teste-rollback",
+    "quando":  1795950767000,
+    "anterior":  "1c608ecd19027594cabf8847651780f28f54d34e",
+    "nova":  "5d22caaf53dc21260efb616404bead251043cf56",
+    "objetivo":  "teste de rollback",
+    "validada":  false,
+    "revertida":  true,
+    "motivo_rollback":  "servidor caiu/travou 2 vez(es) logo ap√≥s a publica√ß√£o"
+}
+RESULTADO: ROLLBACK AUTOM√ÅTICO FUNCIONOU

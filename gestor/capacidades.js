@@ -96,7 +96,7 @@ export const CATALOGO = [
     teste: async () => { const v = await sh("codex", ["--version"]); const l = await sh("codex", ["login", "status"], 20000); return { ok: v.ok && /logged in/i.test(l.saida + l.erro), evidencia: `${v.saida} | ${(l.saida || l.erro).replace(/\S+@\S+/g, "<email>").slice(0, 100)}`, versao: v.saida }; } },
   { nome: "tailscale", finalidade: "Acesso remoto privado (celular → PC), sem expor portas à internet", execucao: "tailscale serve 443 → 127.0.0.1:3777", custos: "gratuito",
     teste: async () => { const r = await sh("C:\\Program Files\\Tailscale\\tailscale.exe", ["status", "--json"], 15000); let st = {}; try { st = JSON.parse(r.saida); } catch {} const s = await sh("C:\\Program Files\\Tailscale\\tailscale.exe", ["serve", "status"], 15000); return { ok: st.BackendState === "Running" && /3777/.test(s.saida), evidencia: `estado ${st.BackendState || "?"}; serve: ${s.saida.split("\n").slice(0, 2).join(" ").replace(/https:\/\/\S+/, "<endereço>")}` }; } },
-  { nome: "voz", finalidade: "Conversa por voz local (VAD Silero + ASR Parakeet + TTS Piper, sherpa-onnx, CPU)", execucao: "WebSocket /ws/voz", custos: "gratuito, sem limite de minutos (infraestrutura própria)", limitacoes: "o cérebro (modelo de IA) tem cotas dos provedores gratuitos",
+  { nome: "voz", periodica: 0, finalidade: "Conversa por voz local (VAD Silero + ASR Parakeet + TTS Piper, sherpa-onnx, CPU)", execucao: "WebSocket /ws/voz", custos: "gratuito, sem limite de minutos (infraestrutura própria)", limitacoes: "o cérebro (modelo de IA) tem cotas dos provedores gratuitos",
     teste: async () => { const m = await import("./voice.js"); const r = await m.testeSintese(); return { ok: r.amostras > 8000 && r.asrCarregado && r.amostrasSaturadas < 10, evidencia: `sintetizou ${r.duracaoS}s em ${r.sintetizarMs} ms (carga ${r.carregarMs} ms), pico ${r.picoDbfs} dBFS, RMS ${r.rmsDbfs} dBFS, ${r.amostrasSaturadas} amostras saturadas, ASR ${r.asrCarregado ? "carregado" : "NÃO carregado"}` }; }, limiteMs: 300000 },
   { nome: "notificacoes", finalidade: "Notificações push no celular (Web Push/VAPID, gratuito)", execucao: "notificar", custos: "gratuito", limitacoes: "iPhone: só com o app instalado na tela inicial e permissão concedida",
     teste: async () => { const n = db.prepare("SELECT COUNT(*) n FROM push_subs").get().n; return { ok: n > 0, evidencia: `${n} aparelho(s) inscrito(s) para push` }; } },
@@ -147,10 +147,12 @@ export function resumoCapacidades() {
 
 // ---------- MONITOR (sem IA): saúde dos serviços, recursos e tarefas ----------
 const problemas = new Map(); // chave -> { desde, tentativas, notificado }
-async function problema(chave, descricao, corrigir) {
+async function problema(chave, descricao, corrigir, { minCiclos = 1 } = {}) {
   const p = problemas.get(chave) || { desde: now(), tentativas: 0, notificado: false };
   problemas.set(chave, p);
-  if (corrigir && p.tentativas < 3) {
+  p.ciclos = (p.ciclos || 0) + 1;
+  // tenta nos ciclos 1,2,3 e depois a cada 4 ciclos (~12 min): não desiste, mas não martela
+  if (corrigir && p.ciclos >= minCiclos && (p.tentativas < 3 || p.ciclos % 4 === 0)) {
     p.tentativas++;
     let r; try { r = await corrigir(); } catch (e) { r = "erro: " + e.message; }
     audit("monitor", "correcao_automatica", `${chave}: ${descricao} → tentativa ${p.tentativas}: ${String(r).slice(0, 200)}`);
@@ -176,10 +178,11 @@ export async function cicloMonitor() {
   const o = await http("http://127.0.0.1:20128/v1/models", { headers: { authorization: "Bearer local-omniroute" } }, 4000);
   if (o.status === 200) resolvido("omniroute", "OmniRoute voltou a responder");
   else { rel.push("omniroute fora do ar"); await problema("omniroute", "OmniRoute (cérebro do Gestor) não responde na porta 20128", async () => {
-    const omni = path.join(process.env.APPDATA || "", "npm", "omniroute.cmd");
-    spawn("cmd.exe", ["/d", "/c", omni, "serve", "--daemon", "--no-open", "--no-tray"], { detached: true, stdio: "ignore", windowsHide: true }).unref();
-    return "religando OmniRoute";
-  }); }
+    // mesmo método já comprovado no vigia: Start-Process do PowerShell (processo independente do Gestor)
+    const omni = path.join(process.env.APPDATA || "", "npm", "omniroute.cmd").replace(/'/g, "''");
+    const r = await pc.runPS(`Start-Process -FilePath '${omni}' -ArgumentList 'serve','--daemon','--no-open','--no-tray' -WindowStyle Hidden`, { timeoutMs: 30000 });
+    return r.ok ? "religando OmniRoute (Start-Process)" : "falha ao religar: " + r.erro.slice(0, 150);
+  }, { minCiclos: 2 }); } // 2 checagens seguidas (~3 min) antes de agir: PC ocupado não vira falso alarme
   // 2) RAM e disco
   const livreMB = os.freemem() / 1048576;
   if (livreMB < 500) { rel.push(`RAM livre ${Math.round(livreMB)} MB`); await problema("ram", `RAM livre muito baixa (${Math.round(livreMB)} MB)`, null); } else resolvido("ram", "RAM livre normalizada");

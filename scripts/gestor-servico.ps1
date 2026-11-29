@@ -25,7 +25,7 @@ function Garantir-OmniRoute {
   }
 }
 function Saudavel {
-  try { $r = Invoke-WebRequest -Uri "http://127.0.0.1:$porta/healthz" -UseBasicParsing -TimeoutSec 8; return $r.StatusCode -eq 200 } catch { return $false }
+  try { $r = Invoke-WebRequest -Uri "http://127.0.0.1:$porta/healthz" -UseBasicParsing -TimeoutSec 15; return $r.StatusCode -eq 200 } catch { return $false }
 }
 function Tentar-Rollback($motivo) {
   if (-not (Test-Path $pubArq)) { return $false }
@@ -44,8 +44,11 @@ function Tentar-Rollback($motivo) {
 }
 
 Garantir-OmniRoute
-# já há servidor respondendo? sai (evita duplicados; a próxima checagem do agendador confere de novo)
-if ((Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue) -and (Saudavel)) { exit 0 }
+# já há servidor na porta? Só o considera travado depois de 3 checagens seguidas sem resposta
+# (PC ocupado pode atrasar uma resposta; derrubar um servidor saudável seria pior)
+if (Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue) {
+  for ($i = 0; $i -lt 3; $i++) { if (Saudavel) { exit 0 }; Start-Sleep -Seconds 20 }
+}
 $mutex = New-Object System.Threading.Mutex($false, "Global\JaysCoGestorSupervisor-$porta")
 if (-not $mutex.WaitOne(0)) { exit 0 }
 # porta ocupada por um servidor que não responde (travado): encerra antes de subir outro
