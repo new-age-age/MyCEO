@@ -38,6 +38,7 @@ body { padding-bottom: env(safe-area-inset-bottom); }
 .orb.st-reconectando { background: radial-gradient(circle at 35% 30%, #9aa4b8 0%, #56607a 55%, #2a3142 100%); }
 .orb.st-reconectando .orb-ring { animation: none; }
 .orb.level { transform: scale(var(--lvl, 1)); }
+.app-versao { margin: 0 0 4px; font: 400 11px "JetBrains Mono", monospace; color: var(--sub); opacity: .6; text-align: center; min-height: 14px; }
 .voice-state { color: var(--sub); font-size: 15px; min-height: 22px; text-align: center; letter-spacing: .2px; }
 .voice-state b { color: var(--text); font-weight: 600; }
 

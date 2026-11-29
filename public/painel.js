@@ -229,6 +229,8 @@
   async function conferirVersao() {
     try {
       const { versao } = await (await fetch("/versao", { cache: "no-store" })).json();
+      const el = document.getElementById("appVersao");
+      if (el && !versaoCarregada) el.textContent = "versão " + (versao || "dev");
       if (!versaoCarregada) { versaoCarregada = versao; return; }
       if (versao && versao !== versaoCarregada) {
         // nunca interrompe uma conversa por voz em andamento: atualiza quando ela terminar
