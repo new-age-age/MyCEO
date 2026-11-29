@@ -1,4 +1,4 @@
-# ============================================================
+﻿# ============================================================
 # Jay's Co. — supervisor do servidor do Gestor
 # Inicia o servidor (se não estiver rodando) e o reinicia após falhas.
 # Disparado pelo Agendador de Tarefas: ao fazer logon + a cada 10 min (checagem).
@@ -8,6 +8,14 @@ $app = Split-Path -Parent $PSScriptRoot
 $logs = Join-Path $app "logs"; New-Item -ItemType Directory -Force $logs | Out-Null
 $porta = 3777
 try { $porta = (Get-Content (Join-Path $app "config.json") -Raw | ConvertFrom-Json).port } catch {}
+# OmniRoute (cérebro do Gestor, modelos gratuitos na porta 20128): liga se estiver desligado
+if (-not (Get-NetTCPConnection -LocalPort 20128 -State Listen -ErrorAction SilentlyContinue)) {
+  $omni = Join-Path $env:APPDATA "npm\omniroute.cmd"
+  if (Test-Path $omni) {
+    Add-Content (Join-Path $logs "omniroute.log") "$(Get-Date -Format s) OmniRoute desligado: iniciando"
+    Start-Process -FilePath $omni -ArgumentList "serve","--daemon","--no-open","--no-tray" -WindowStyle Hidden -RedirectStandardOutput (Join-Path $logs "omniroute-saida.log") -RedirectStandardError (Join-Path $logs "omniroute-erro.log")
+  }
+}
 # já está rodando? sai (evita processos duplicados)
 if (Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue) { exit 0 }
 $mutex = New-Object System.Threading.Mutex($false, "Global\JaysCoGestorSupervisor")

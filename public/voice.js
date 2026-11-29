@@ -11,7 +11,10 @@
     preparando: "Preparando a voz…", ouvindo: "<b>Ouvindo</b>", processando: "<b>Processando</b>…", falando: "<b>Falando</b> — pode interromper",
     executando: "<b>Executando tarefa</b>…", autorizacao: "<b>Aguardando autorização</b>", reconectando: "<b>Reconectando</b>…", parado: "&nbsp;",
   };
-  let ws = null, ctx = null, stream = null, node = null, src = null, gain = null;
+  let ws = null, ctx = null, stream = null, node = null, src = null, gain = null, saida = null, player = null;
+  // iPhone/iPad: o Safari toca Web Audio pelo alto-falante do ouvido (ou mudo no modo silencioso).
+  // Passar a voz por um <audio> faz o iOS usar o alto-falante e ignorar a chave de silencioso.
+  const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   let ativo = false, estado = "parado", tentativas = 0, wakeLock = null;
   let stopEpoch = 0, epochAtual = 0, proximoTempo = 0, fontes = new Set(), fimTimer = null;
   let botTexto = "", lastPing = 0;
@@ -33,6 +36,8 @@
     const epoch = dv.getUint32(0, true), sr = dv.getUint32(4, true);
     if (epoch <= stopEpoch) return; // resposta interrompida: descarta
     epochAtual = epoch;
+    if (ctx.state !== "running") ctx.resume().catch(() => {});
+    if (player && player.paused) player.play().catch(() => {});
     const pcm = new Int16Array(buf, 8);
     const ab = ctx.createBuffer(1, pcm.length, sr);
     const ch = ab.getChannelData(0);
@@ -110,8 +115,18 @@
     try {
       if (navigator.audioSession) try { navigator.audioSession.type = "play-and-record"; } catch {}
       ctx = new (window.AudioContext || window.webkitAudioContext)();
-      await ctx.resume();
+      if (IOS) {
+        saida = ctx.createMediaStreamDestination();
+        player = new Audio(); player.setAttribute("playsinline", ""); player.autoplay = true;
+        player.srcObject = saida.stream; player.play().catch(() => {});
+      }
+      const retomada = ctx.resume();
+      ctx.onstatechange = () => { if (ativo && ctx && ctx.state !== "running" && ctx.state !== "closed") ctx.resume().catch(() => {}); };
+      await retomada;
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+      // no iOS, abrir o microfone pode suspender o áudio: retoma de novo
+      try { await ctx.resume(); } catch {}
+      if (player) player.play().catch(() => {});
       await ctx.audioWorklet.addModule("/mic-worklet.js?v=1");
       src = ctx.createMediaStreamSource(stream);
       node = new AudioWorkletNode(ctx, "mic-processor");
@@ -122,7 +137,7 @@
       src.connect(node);
       // o worklet precisa estar ligado a um destino para processar; volume zero
       const mudo = ctx.createGain(); mudo.gain.value = 0; node.connect(mudo).connect(ctx.destination);
-      gain = ctx.createGain(); gain.connect(ctx.destination);
+      gain = ctx.createGain(); gain.connect(saida || ctx.destination);
       try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
       conectar();
       $("btnStart").classList.add("level");
@@ -136,9 +151,10 @@
   function limpar() {
     try { node?.disconnect(); src?.disconnect(); } catch {}
     try { stream?.getTracks().forEach(t => t.stop()); } catch {}
+    try { if (player) { player.pause(); player.srcObject = null; } } catch {}
     try { ctx?.close(); } catch {}
     try { wakeLock?.release(); } catch {}
-    node = src = stream = ctx = gain = wakeLock = null;
+    node = src = stream = ctx = gain = wakeLock = saida = player = null;
     fontes.clear();
   }
 
@@ -157,6 +173,7 @@
   document.addEventListener("visibilitychange", async () => {
     if (document.visibilityState === "visible" && ativo) {
       try { await ctx?.resume(); } catch {}
+      try { await player?.play(); } catch {}
       if (!wakeLock) try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
       if (!ws) conectar();
     }

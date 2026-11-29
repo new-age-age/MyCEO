@@ -14,6 +14,7 @@
   h1 { font-size: 21px; margin-bottom: 6px; }
   p { color: #8fa0bf; font-size: 14px; line-height: 1.45; margin-bottom: 18px; }
   input { width: 100%; background: #0f1729; border: 1px solid #24304f; border-radius: 12px; color: #e9eef8; font-size: 15px; padding: 13px; outline: none; }
+  button:disabled { opacity:.6 }
   button { width: 100%; margin-top: 12px; border: none; border-radius: 12px; background: linear-gradient(135deg, #2f7bff, #33d6ff); color: #fff; font-weight: 700; font-size: 16px; padding: 14px; }
   .link { background: none; color: #8fa0bf; font-weight: 400; font-size: 13px; margin-top: 18px; }
   .err { color: #f0908c; font-size: 13px; margin-top: 12px; min-height: 18px; }
@@ -24,7 +25,8 @@
   <div class="mark">J</div>
   <h1>Jay's Co., Ltd.</h1>
   <div id="auto" hidden>
-    <p>Conectando ao seu Gestor…</p>
+    <p id="msg">Conectando ao seu Gestor…</p>
+    <button id="tentar" hidden>Tentar de novo</button>
     <button class="link" id="trocar">Trocar endereço</button>
   </div>
   <div id="cfg" hidden>
@@ -38,20 +40,36 @@
   const K = "jays_endereco";
   const $ = id => document.getElementById(id);
   let timer;
-  function ir(u) { location.href = u.replace(/\/+$/, "") + "/"; }
-  function mostrarCfg() { clearTimeout(timer); $("auto").hidden = true; $("cfg").hidden = false; $("url").value = localStorage.getItem(K) || ""; $("url").focus(); }
+  const limpa = u => u.replace(/\/+$/, "");
+  // testa se o Gestor responde antes de sair desta tela (evita a tela de erro do Android sem volta)
+  async function responde(u) {
+    const c = new AbortController(); const t = setTimeout(() => c.abort(), 8000);
+    try { await fetch(limpa(u) + "/manifest.webmanifest?t=" + Date.now(), { mode: "no-cors", cache: "no-store", signal: c.signal }); return true; }
+    catch { return false; } finally { clearTimeout(t); }
+  }
+  async function ir(u) {
+    $("auto").hidden = false; $("cfg").hidden = true; $("msg").textContent = "Conectando ao seu Gestor…"; $("tentar").hidden = true;
+    if (await responde(u)) { location.href = limpa(u) + "/"; return; }
+    $("msg").innerHTML = "Não consegui falar com o Gestor.<br>Confira: <b>Tailscale ligado</b> neste celular e o <b>PC ligado</b>.";
+    $("tentar").hidden = false;
+  }
+  function mostrarCfg() { clearTimeout(timer); $("auto").hidden = true; $("cfg").hidden = false; $("err").textContent = ""; $("url").value = localStorage.getItem(K) || ""; $("url").focus(); }
   $("trocar").onclick = mostrarCfg;
-  $("ok").onclick = () => {
+  $("tentar").onclick = () => ir(localStorage.getItem(K));
+  $("ok").onclick = async () => {
     let u = $("url").value.trim();
     if (!u) return;
     if (!/^https?:\/\//i.test(u)) u = "https://" + u;
     try { new URL(u); } catch { $("err").textContent = "Endereço inválido."; return; }
-    if (u.startsWith("http://") && !/^http:\/\/(10\.0\.2\.2|localhost|127\.)/.test(u)) $("err").textContent = "Aviso: sem https o microfone não funciona.";
-    localStorage.setItem(K, u);
-    ir(u);
+    if (u.startsWith("http://") && !/^http:\/\/(localhost|127\.)/.test(u)) { $("err").textContent = "Use o endereço https (sem https o microfone não funciona)."; return; }
+    $("ok").disabled = true; $("err").textContent = "Testando conexão…";
+    const ok = await responde(u); $("ok").disabled = false;
+    if (!ok) { $("err").textContent = "Esse endereço não respondeu. Ligue o Tailscale neste celular e confira o endereço."; return; }
+    localStorage.setItem(K, limpa(u));
+    location.href = limpa(u) + "/";
   };
   const salvo = localStorage.getItem(K);
-  if (salvo && !location.hash.includes("config")) { $("auto").hidden = false; timer = setTimeout(() => ir(salvo), 1200); }
+  if (salvo && !location.hash.includes("config")) ir(salvo);
   else mostrarCfg();
 </script>
 </body>
