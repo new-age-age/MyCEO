@@ -75,6 +75,10 @@ await caso("D. Executor diz que terminou, mas sem validação independente → N
   { executor: "claude_gratis", titulo: "teste-estados D " + marca, diretorio: dir, objetivo: "Responda apenas: quanto é 7 vezes 6? Não altere arquivos." },
   { estado: "nao_confirmada", passa: ["enviada", "verificando", "nao_confirmada"] }, 420000);
 
+await caso("E. Codex (ChatGPT Plus) recebe, executa e cria arquivo; validação independente → concluída",
+  { executor: "codex", titulo: "teste-estados E " + marca, diretorio: dir, objetivo: `Crie o arquivo e.txt nesta pasta contendo exatamente o texto ${marca}-codex (sem mais nada). Não faça mais nada.`, criterio: "e.txt existe com o texto exato", verificacao: `if ((Get-Content e.txt -Raw).Trim() -eq '${marca}-codex') { exit 0 } else { exit 1 }` },
+  { estado: "concluida", passa: ["enviada", "recebida", "executando", "verificando", "concluida"], evid: ["envio", "recebimento", "arquivos", "validacao"] }, 600000);
+
 fs.rmSync(dir, { recursive: true, force: true });
 const passou = resultados.filter(r => r.ok).length;
 fs.writeFileSync(path.join(RAIZ, "evidencias", `resultado-teste-estados${SO ? "-" + SO.replace(/\W/g, "") : ""}.json`), JSON.stringify({ quando: new Date().toISOString(), passou, total: resultados.length, resultados }, null, 2));

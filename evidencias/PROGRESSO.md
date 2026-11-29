@@ -27,3 +27,11 @@ Prompt mestre recebido em 29/11/2026. Versão estável marcada: tag git `versao-
 - gestor/capacidades.js (19 capacidades com teste real), ferramenta "capacidades", resumo no prompt, rotas /api/gestor/capacidades, monitor a cada 3 min sem IA.
 - Desktop Commander (RDC) está configurado mas DESLIGADO no Gestor (enabled ausente): o Gestor NÃO tem o acesso RDC do ChatGPT; usa ferramentas próprias equivalentes (pc.js).
 - Hardware: i5-6400 4 núcleos, 15,9 GB RAM, sem GPU dedicada (Intel HD 530), C: 794 GB livres.
+
+### Atualização 29/11 ~20h
+- PRODUÇÃO publicada com: portão da verdade, máquina de estados, catálogo de capacidades, monitor, vigia /healthz + rollback, versão automática da interface (ac20e7d).
+- Catálogo em produção: FUNCIONAL powershell, arquivos, processos, abrir_aplicativos, tela, mouse_teclado (após correção), omniroute, modelo_cerebro (2/4 modelos ok; gemini-3.5-flash com cota esgotada; glm lento), claude_code, claude_gratis, codex, tailscale, voz, playwright, ffmpeg/yt-dlp, python, git. FALHOU: notificacoes (0 aparelhos inscritos — depende da CEO tocar "Ativar notificações").
+- INCIDENTE: o 1º teste de teclado digitou "gui-ok-3806" na caixa de mensagem da sessão "line stickers" do app Claude (janela em primeiro plano). Nada foi enviado; limpei e conferi por captura de tela. Correção estrutural: teclado_digitar/teclado_teclas exigem o título da janela alvo e recusam se outra estiver na frente; o teste só digita com a janela certa confirmada.
+- Codex: teste E (tarefa real criada pelo Gestor) enviada→recebida→executando→validação→concluída. Pendência antiga "fluxo do Codex não re-testado" RESOLVIDA.
+- Automação "Monitoramento Stickers LINE": trocada de tarefa Claude Code a cada hora (gastava cota e "passava" só com Test-Path) para script python determinístico (0 tokens).
+- Autodesenvolvimento real em andamento: ad_mx1q5idqn2zrv (mostrar versão na tela inicial), pedido feito pelo chat do próprio Gestor.
