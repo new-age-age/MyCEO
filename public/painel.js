@@ -222,3 +222,23 @@
     } catch (err) { alert(err.message); }
   });
 })();
+
+// ---------- Atualização automática da interface (mesmo endereço, sem reinstalar) ----------
+(() => {
+  let versaoCarregada = null;
+  async function conferirVersao() {
+    try {
+      const { versao } = await (await fetch("/versao", { cache: "no-store" })).json();
+      if (!versaoCarregada) { versaoCarregada = versao; return; }
+      if (versao && versao !== versaoCarregada) {
+        // nunca interrompe uma conversa por voz em andamento: atualiza quando ela terminar
+        if (window.JaysVoz?.ativo?.()) return;
+        try { (await navigator.serviceWorker?.getRegistration())?.update(); } catch {}
+        location.reload();
+      }
+    } catch {}
+  }
+  conferirVersao();
+  setInterval(conferirVersao, 5 * 60e3);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") conferirVersao(); });
+})();

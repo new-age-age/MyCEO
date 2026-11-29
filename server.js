@@ -57,6 +57,20 @@ app.use(auth.middleware);
 // Painel de ferramentas (antes ficava ANTES da senha = aberto sem login; agora protegido)
 painelFerramentas(app);
 
+// ATUALIZAÇÃO AUTOMÁTICA NO CELULAR: a interface sai sempre com a versão do git (commit) nos endereços
+// dos arquivos (?v=<versão>) e no nome do cache do service worker. Cada publicação nova muda a versão,
+// então iPhone/Android baixam a interface nova pelo MESMO endereço, sem reinstalar e sem perder login/dados.
+const versionar = txt => txt.replace(/\?v=[\w.-]+/g, "?v=" + (VERSAO || "dev"));
+app.get(["/", "/index.html"], (req, res) => {
+  res.set("Cache-Control", "no-cache");
+  res.type("html").send(versionar(fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8")));
+});
+app.get("/sw.js", (req, res) => {
+  res.set("Cache-Control", "no-cache");
+  res.type("application/javascript").send(versionar(fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8")).replace(/const CACHE = "[^"]*";/, `const CACHE = "jays-ui-${VERSAO || "dev"}";`));
+});
+app.get("/versao", (req, res) => res.json({ versao: VERSAO }));
+
 app.use(express.static(path.join(__dirname, "public"), { setHeaders: (res, p) => { if (p.endsWith(".mobileconfig")) res.setHeader("Content-Type", "application/x-apple-aspen-config"); } }));
 
 // ---------- Helpers ----------

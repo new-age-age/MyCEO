@@ -36,7 +36,7 @@ const REGRAS = `REGRAS DO AUTODESENVOLVIMENTO (obrigatórias):
 - Você está numa CÓPIA isolada do app (git worktree). Faça a alteração aqui e faça commit das suas mudanças nesta branch.
 - Preserve tudo o que já funciona. Não reorganize pastas. Mudanças mínimas e focadas no pedido.
 - É PROIBIDO remover, desativar ou enfraquecer: auditoria, gestor/verdade.js (verificador de afirmações), máquina de estados e regra de conclusão em gestor/tasks.js, autenticação (server.js), permissões e emergência, backups, scripts/gestor-servico.ps1 (vigia/rollback), a rota /healthz. A validação reprova automaticamente se isso acontecer.
-- Se mudar arquivos em public/ que o celular carrega, aumente o número ?v= desse arquivo em public/index.html (e na lista do public/sw.js) para o celular baixar a versão nova.
+- Não precisa mexer em números ?v= de cache: o servidor versiona a interface automaticamente pelo commit (o celular atualiza sozinho).
 - Teste o que fizer. Ao final: node scripts/verificar-integridade.mjs . 3779 precisa passar.`;
 
 export async function iniciarAlteracao({ objetivo, titulo = "", origem = "gestor" }) {

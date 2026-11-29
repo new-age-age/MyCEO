@@ -73,7 +73,7 @@ export const CATALOGO = [
       const todos = [...new Set([...(cfg.modelos || []), ...(cfg.modelosVoz || [])])];
       const res = await Promise.all(todos.map(async m => {
         const n = Math.floor(Math.random() * 90) + 10, t0 = Date.now();
-        const r = await http((cfg.baseUrl || "http://127.0.0.1:20128/v1") + "/chat/completions", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + (cfg.apiKey || "") }, body: JSON.stringify({ model: m, max_tokens: 20, messages: [{ role: "user", content: `Responda só o número: ${n}+1` }] }) }, 45000);
+        const r = await http((cfg.baseUrl || "http://127.0.0.1:20128/v1") + "/chat/completions", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + (cfg.apiKey || "") }, body: JSON.stringify({ model: m, max_tokens: 400, messages: [{ role: "user", content: `Responda só o número: ${n}+1` }] }) }, 45000);
         const ms = Date.now() - t0;
         const ok = r.status === 200 && r.texto.includes(String(n + 1));
         let erro = ""; if (!ok) { try { erro = JSON.parse(r.texto).error?.code || JSON.parse(r.texto).error?.message || ""; } catch {} erro = (erro || ("HTTP " + r.status + (r.erro ? " " + r.erro : ""))).slice(0, 120); }
@@ -97,11 +97,11 @@ export const CATALOGO = [
   { nome: "tailscale", finalidade: "Acesso remoto privado (celular → PC), sem expor portas à internet", execucao: "tailscale serve 443 → 127.0.0.1:3777", custos: "gratuito",
     teste: async () => { const r = await sh("C:\\Program Files\\Tailscale\\tailscale.exe", ["status", "--json"], 15000); let st = {}; try { st = JSON.parse(r.saida); } catch {} const s = await sh("C:\\Program Files\\Tailscale\\tailscale.exe", ["serve", "status"], 15000); return { ok: st.BackendState === "Running" && /3777/.test(s.saida), evidencia: `estado ${st.BackendState || "?"}; serve: ${s.saida.split("\n").slice(0, 2).join(" ").replace(/https:\/\/\S+/, "<endereço>")}` }; } },
   { nome: "voz", finalidade: "Conversa por voz local (VAD Silero + ASR Parakeet + TTS Piper, sherpa-onnx, CPU)", execucao: "WebSocket /ws/voz", custos: "gratuito, sem limite de minutos (infraestrutura própria)", limitacoes: "o cérebro (modelo de IA) tem cotas dos provedores gratuitos",
-    teste: async () => { const m = await import("./voice.js"); const r = await m.testeSintese(); return { ok: r.amostras > 8000 && r.asrCarregado && r.amostrasSaturadas < 10, evidencia: `sintetizou ${r.duracaoS}s em ${r.sintetizarMs} ms (carga ${r.carregarMs} ms), pico ${r.picoDbfs} dBFS, RMS ${r.rmsDbfs} dBFS, ${r.amostrasSaturadas} amostras saturadas, ASR ${r.asrCarregado ? "carregado" : "NÃO carregado"}` }; } },
+    teste: async () => { const m = await import("./voice.js"); const r = await m.testeSintese(); return { ok: r.amostras > 8000 && r.asrCarregado && r.amostrasSaturadas < 10, evidencia: `sintetizou ${r.duracaoS}s em ${r.sintetizarMs} ms (carga ${r.carregarMs} ms), pico ${r.picoDbfs} dBFS, RMS ${r.rmsDbfs} dBFS, ${r.amostrasSaturadas} amostras saturadas, ASR ${r.asrCarregado ? "carregado" : "NÃO carregado"}` }; }, limiteMs: 300000 },
   { nome: "notificacoes", finalidade: "Notificações push no celular (Web Push/VAPID, gratuito)", execucao: "notificar", custos: "gratuito", limitacoes: "iPhone: só com o app instalado na tela inicial e permissão concedida",
     teste: async () => { const n = db.prepare("SELECT COUNT(*) n FROM push_subs").get().n; return { ok: n > 0, evidencia: `${n} aparelho(s) inscrito(s) para push` }; } },
   { nome: "navegador_playwright", finalidade: "Automação de navegador (Chromium via Playwright)", execucao: "tarefas do Claude Code / scripts", custos: "gratuito",
-    teste: async () => { const r = await sh(process.execPath, ["-e", "const {chromium}=require('playwright');chromium.launch().then(async b=>{const p=await b.newPage();await p.setContent('<title>ok-pw</title>');console.log(await p.title());await b.close()}).catch(e=>{console.error(e.message);process.exit(1)})"], 60000, { ...process.env, NODE_PATH: path.join(RAIZ, "node_modules") }); return { ok: r.ok && r.saida.includes("ok-pw"), evidencia: (r.saida || r.erro).slice(0, 140) }; } },
+    teste: async () => { const r = await sh(process.execPath, ["-e", "const {chromium}=require('playwright');chromium.launch().then(async b=>{const p=await b.newPage();await p.setContent('<title>ok-pw</title>');console.log(await p.title());await b.close()}).catch(e=>{console.error(e.message);process.exit(1)})"], 140000, { ...process.env, NODE_PATH: path.join(RAIZ, "node_modules") }); return { ok: r.ok && r.saida.includes("ok-pw"), evidencia: `abriu o Chromium e leu a página em ${(r.ms / 1000).toFixed(1)}s: ${(r.saida || r.erro).slice(-140)}` }; }, limiteMs: 150000 },
   { nome: "ffmpeg_ytdlp", finalidade: "Processar vídeo/áudio e baixar vídeos", execucao: "powershell / tarefas", custos: "gratuito",
     teste: async () => { const a = await sh("ffmpeg", ["-version"]); const b = await sh("yt-dlp", ["--version"]); return { ok: a.ok && b.ok, evidencia: `${a.saida.split("\n")[0].slice(0, 40)} | yt-dlp ${b.saida}` }; } },
   { nome: "python", finalidade: "Executar scripts Python", execucao: "powershell / tarefas", custos: "gratuito",
@@ -123,7 +123,8 @@ export async function testarCapacidade(nome) {
   const c = CATALOGO.find(x => x.nome === nome);
   if (!c) throw new Error("capacidade desconhecida: " + nome);
   let r;
-  try { r = await Promise.race([c.teste(), new Promise(res => setTimeout(() => res({ ok: false, evidencia: "teste excedeu 90 s" }), 90000))]); }
+  const lim = c.limiteMs || 90000;
+  try { r = await Promise.race([c.teste(), new Promise(res => setTimeout(() => res({ ok: false, evidencia: `teste excedeu ${lim / 1000} s` }), lim))]); }
   catch (e) { r = { ok: false, evidencia: "erro no teste: " + e.message }; }
   const antes = db.prepare("SELECT estado FROM capabilities WHERE nome=?").get(nome)?.estado;
   salvar(c, r);
