@@ -46,7 +46,7 @@ function Tentar-Rollback($motivo) {
 Garantir-OmniRoute
 # já há servidor respondendo? sai (evita duplicados; a próxima checagem do agendador confere de novo)
 if ((Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue) -and (Saudavel)) { exit 0 }
-$mutex = New-Object System.Threading.Mutex($false, "Global\JaysCoGestorSupervisor")
+$mutex = New-Object System.Threading.Mutex($false, "Global\JaysCoGestorSupervisor-$porta")
 if (-not $mutex.WaitOne(0)) { exit 0 }
 # porta ocupada por um servidor que não responde (travado): encerra antes de subir outro
 $preso = Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
