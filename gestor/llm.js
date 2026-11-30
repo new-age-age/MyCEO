@@ -86,7 +86,7 @@ export async function* streamChat({ messages, tools, signal, maxTokens, modelos,
   // respostas roteirizadas para provar o comportamento do backend com um modelo que mente ou falha.
   if (process.env.GESTOR_LLM_FAKE && canal !== "fundo") { yield* respostaFalsa(); return; }
   const lista = ordenar(modelos || (canal === "voz" ? CFG.modelosVoz : CFG.modelos));
-  const hedgeMs = canal === "voz" ? (CFG.hedgeVozMs ?? 2500) : (CFG.hedgeMs ?? 6000);
+  const hedgeMs = canal === "voz" ? (CFG.hedgeVozMs ?? 1200) : (CFG.hedgeMs ?? 6000);
   const limite = CFG.primeiroTokenMs?.[lista.length - 1] ?? 60000;
   const ativos = []; // { model, it, ctl, p }
   let prox = 0, ultimoErro = null;
@@ -105,7 +105,10 @@ export async function* streamChat({ messages, tools, signal, maxTokens, modelos,
   const t0 = Date.now();
   let vencedor = null, primeiro = null;
   try {
-    abrir();
+    // voz: os N primeiros modelos já começam juntos. Medido (probe-ttft2, 3 repetições): o 1º token do mesmo modelo
+    // gratuito varia de 0,4 s a 31 s sem relação com o tamanho do pedido; o mínimo de 3 ficou em 1,0–1,5 s.
+    const iniciais = canal === "voz" ? Math.max(1, CFG.paralelosVoz ?? 3) : 1;
+    for (let i = 0; i < iniciais; i++) abrir();
     while (!vencedor) {
       if (signal?.aborted) throw new Error("cancelado");
       if (!ativos.length && !abrir()) break;
@@ -120,6 +123,8 @@ export async function* streamChat({ messages, tools, signal, maxTokens, modelos,
       if (e || v.done || v.value.type === "end") {
         ultimoErro = e || new Error(`modelo ${a.model} não respondeu nada`);
         penalidade.set(a.model, Date.now() + PENA_MS);
+        if (process.env.GESTOR_LOG_LLM) console.log(`[llm] ${canal || "texto"} falhou ${a.model} em ${Date.now() - t0} ms: ${String(ultimoErro.message).slice(0, 80)}`);
+        abrir(); // falhou: aciona o próximo da fila já, sem esperar o hedge
         continue;
       }
       vencedor = a; primeiro = v.value;
@@ -133,6 +138,7 @@ export async function* streamChat({ messages, tools, signal, maxTokens, modelos,
     ativos.length = 0;
     penalidade.delete(vencedor.model);
     ultimoModelo = vencedor.model;
+    if (process.env.GESTOR_LOG_LLM) console.log(`[llm] ${canal || "texto"} venceu ${vencedor.model} 1º sinal ${Date.now() - t0} ms (${primeiro.type})`);
     if (primeiro.type !== "progress") yield primeiro;
     for (;;) {
       const { value, done } = await vencedor.it.next();
