@@ -20,6 +20,7 @@ import { systemStats } from "./pc.js";
 import { SEED } from "./seed.js";
 import { iniciarMonitor, listarCapacidades, testarCapacidade, testarTodas, listarModelos } from "./capacidades.js";
 import { conferirPublicacaoAoIniciar, listAutodev, iniciarAlteracao } from "./autodev.js";
+import { listarPlano, resumoPlano, adicionarEtapa, atualizarEtapa, tickPlano, iniciarSupervisorPlano } from "./plano.js";
 
 export function mountGestor(app, server, { config, auth }) {
   const g = config.gestor || {};
@@ -31,6 +32,7 @@ export function mountGestor(app, server, { config, auth }) {
   setGestorRunner((prompt, ctx) => gestorHeadless(prompt, ctx));
   startScheduler();
   if (!process.env.GESTOR_SEM_MONITOR) iniciarMonitor();
+  iniciarSupervisorPlano();
   conferirPublicacaoAoIniciar(Number(process.env.JAYS_PORT) || config.port || 3777);
   initMCP(config.mcpServers || {}).then(r => Object.keys(r).length && console.log("  MCP:", JSON.stringify(r)));
   attachVoice(server, { authenticate: req => auth.authenticate(req) });
@@ -141,6 +143,16 @@ export function mountGestor(app, server, { config, auth }) {
   r.post("/voz/aquecer", wrap((req, res) => { if (voiceModelsPresent()) warmEngines().catch(() => {}); ok(res, voiceEngineState()); }));
   r.get("/mcp", (req, res) => ok(res, mcpStatus()));
   r.get("/config-llm", (req, res) => ok(res, llmConfig()));
+
+  // ---------- Plano de desenvolvimento (etapas P1..P7) ----------
+  r.get("/plano", wrap((req, res) => ok(res, { etapas: listarPlano(), resumo: resumoPlano() })));
+  r.post("/plano", wrap((req, res) => {
+    const b = req.body || {};
+    const lista = Array.isArray(b.etapas) ? b.etapas : [b];
+    ok(res, lista.map(e => adicionarEtapa(e)));
+  }));
+  r.patch("/plano/:codigo", wrap((req, res) => ok(res, atualizarEtapa(req.params.codigo, req.body || {}))));
+  r.post("/plano/tick", wrap(async (req, res) => { await tickPlano(); ok(res, resumoPlano()); }));
 
   // ---------- Eventos em tempo real (SSE) para a interface ----------
   r.get("/eventos", (req, res) => {
