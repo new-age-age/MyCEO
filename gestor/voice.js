@@ -24,7 +24,7 @@ let CFG = { manterCarregadoMin: 60, fimSilencioMs: 750, velocidade: 1.05, voz: "
 export function configureVoice(c = {}) { CFG = { ...CFG, ...c }; }
 
 // ---------- Motores (carregados sob demanda, liberados quando ociosos) ----------
-let asrWorker = null, asrReady = null, tts = null, ttsReady = null, unloadTimer = null;
+let asrWorker = null, asrReady = null, asrReject = null, asrPronto = false, tts = null, ttsReady = null, ttsReject = null, unloadTimer = null;
 const asrListeners = new Set();
 
 export function voiceModelsPresent() {
@@ -37,15 +37,26 @@ export function voiceModelsPresent() {
 export function warmEngines() {
   clearTimeout(unloadTimer);
   if (!asrReady) {
-    asrWorker = new Worker(path.join(__dirname, "voice-asr-worker.js"), { workerData: { modelsDir: MODELS } });
-    asrReady = new Promise((res, rej) => {
-      const onMsg = m => { if (m.type === "ready") { asrWorker.off("message", onMsg); res(m.ms); } else if (m.type === "error") rej(new Error(m.error)); };
-      asrWorker.on("message", onMsg);
-      asrWorker.on("error", e => { asrReady = null; rej(e); });
+    asrPronto = false;
+    const worker = new Worker(path.join(__dirname, "voice-asr-worker.js"), { workerData: { modelsDir: MODELS } });
+    asrWorker = worker;
+    let esteReject = null;
+    const promessa = new Promise((res, rej) => {
+      asrReject = rej; esteReject = rej;
+      const onMsg = m => { if (m.type === "ready") { worker.off("message", onMsg); asrReject = null; asrPronto = true; res(m.ms); } else if (m.type === "error") rej(new Error(m.error)); };
+      worker.on("message", onMsg);
+      worker.on("error", e => { if (asrReady === promessa) asrReady = null; rej(e); });
     });
-    asrWorker.on("message", m => { for (const l of asrListeners) l(m); });
-    asrWorker.on("exit", () => { asrWorker = null; asrReady = null; });
-    asrWorker.postMessage({ type: "load", cfg: { fimSilencioMs: CFG.fimSilencioMs, threads: CFG.threadsAsr } });
+    asrReady = promessa;
+    worker.on("message", m => { for (const l of asrListeners) l(m); });
+    worker.on("exit", code => {
+      // rejeita somente se esta promessa ainda for a atual (o worker pode ter sido descartado)
+      if (asrReady === promessa && esteReject) {
+        try { esteReject(new Error(`o reconhecimento de voz encerrou durante a carga (código ${code})`)); } catch {}
+        asrWorker = null; asrReady = null; asrReject = null; asrPronto = false;
+      }
+    });
+    worker.postMessage({ type: "load", cfg: { fimSilencioMs: CFG.fimSilencioMs, threads: CFG.threadsAsr } });
   }
   if (!ttsReady) {
     // prefere o modelo fp32 (sem "-int8"): o int8 tem piso de ruído ~8 dB mais alto (chiado) e é 3x mais lento na CPU
@@ -53,17 +64,49 @@ export function warmEngines() {
     const dir = ds.find(d => d.includes(CFG.voz)) || ds[0];
     const tdir = path.join(MODELS, dir);
     const onnx = fs.readdirSync(tdir).find(f => f.endsWith(".onnx"));
-    ttsReady = sherpa.OfflineTts.createAsync({ model: { vits: { model: path.join(tdir, onnx), tokens: path.join(tdir, "tokens.txt"), dataDir: path.join(tdir, "espeak-ng-data") }, numThreads: 2, provider: "cpu" }, maxNumSentences: 1 })
-      .then(t => (tts = t)).catch(e => { ttsReady = null; throw e; });
+    ttsReady = new Promise((res, rej) => {
+      ttsReject = rej;
+      sherpa.OfflineTts.createAsync({ model: { vits: { model: path.join(tdir, onnx), tokens: path.join(tdir, "tokens.txt"), dataDir: path.join(tdir, "espeak-ng-data") }, numThreads: 2, provider: "cpu" }, maxNumSentences: 1 })
+        .then(t => { ttsReject = null; tts = t; res(t); })
+        .catch(e => { ttsReady = null; rej(e); });
+    });
   }
   return Promise.all([asrReady, ttsReady]);
+}
+
+// Garante que a carga dos motores nunca fique presa: ou fica pronta dentro do
+// limite, ou rejeita e descarta o que não carregou (a próxima tentativa recomeça do zero).
+export function prepararComLimite(ms = Number(process.env.GESTOR_VOZ_PREPARO_MS || 60000)) {
+  let pronto = false;
+  const carga = warmEngines().then(() => { pronto = true; });
+  const s = Math.max(1, Math.round(ms / 1000));
+  let timer = null;
+  return Promise.race([
+    carga,
+    new Promise((_, rej) => {
+      timer = setTimeout(() => rej(new Error(`a voz demorou mais de ${s} s para carregar`)), ms);
+      timer.unref?.();
+    }),
+  ]).finally(() => {
+    clearTimeout(timer);
+    if (pronto) return;
+    // ainda pendente depois do limite: descarta o que não carregou,
+    // para que a próxima tentativa recomece do zero
+    if (asrReady && !asrPronto) {
+      try { asrWorker?.terminate(); } catch {}
+      asrWorker = null; asrReady = null; asrReject = null;
+    }
+    if (ttsReady && !tts) {
+      tts = null; ttsReady = null; ttsReject = null;
+    }
+  });
 }
 function scheduleUnload() {
   clearTimeout(unloadTimer);
   unloadTimer = setTimeout(() => {
     if (activeSession) return;
     try { asrWorker?.terminate(); } catch {}
-    asrWorker = null; asrReady = null; tts = null; ttsReady = null;
+    asrWorker = null; asrReady = null; asrPronto = false; tts = null; ttsReady = null;
     global.gc?.();
     audit("sistema", "voz_descarregada", "motores de voz liberados por ociosidade");
   }, CFG.manterCarregadoMin * 60e3);
@@ -140,7 +183,7 @@ class VoiceSession {
   async start() {
     this.setState("preparando");
     const t0 = Date.now();
-    try { await warmEngines(); } catch (e) { this.send({ type: "error", error: "Falha ao carregar a voz: " + e.message }); return; }
+    try { await prepararComLimite(); } catch (e) { this.send({ type: "error", error: "Falha ao carregar a voz: " + e.message }); this.setState("ouvindo"); return; }
     asrWorker.postMessage({ type: "reset" });
     this.send({ type: "ready", ms: Date.now() - t0 });
     this.setState("ouvindo");
