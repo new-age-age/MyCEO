@@ -226,7 +226,7 @@ CREATE TABLE IF NOT EXISTS skills (
 CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(id UNINDEXED, nome, divisao, descricao, corpo, tokenize='unicode61 remove_diacritics 2');
 `);
 // migrações: evidências estruturadas das tarefas (idempotente)
-for (const [col, tipo] of [["evidencias", "TEXT DEFAULT ''"], ["ultima_atividade", "INTEGER DEFAULT 0"], ["codigo_retorno", "INTEGER"], ["briefing", "TEXT DEFAULT ''"]]) {
+for (const [col, tipo] of [["evidencias", "TEXT DEFAULT ''"], ["ultima_atividade", "INTEGER DEFAULT 0"], ["codigo_retorno", "INTEGER"], ["briefing", "TEXT DEFAULT ''"], ["modelo", "TEXT DEFAULT 'gratis'"]]) {
   try { db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${tipo}`); } catch {}
 }
 
