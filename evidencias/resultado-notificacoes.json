@@ -1,0 +1,214 @@
+{
+  "teste": "P2-MONITOR-NOTIF",
+  "quando": "2026-11-30T21:10:37.988Z",
+  "casos": [
+    "tarefa powershell 'exit 0' gera notificações iniciada + concluída",
+    "tarefa powershell 'exit 1' gera notificação de falha",
+    "evento de limite de modelo gera 'Modelo no limite'",
+    "OmniRoute fora (porta errada) gera 1 aviso e, ao voltar, 1 recuperação",
+    "mesmo evento de tarefa não notifica duas vezes em 10 min",
+    "estadoOperacional e registro de eventos funcionam"
+  ],
+  "resultado": "TODOS OS CASOS PASSARAM",
+  "notificacoes": [
+    {
+      "titulo": "Tarefa iniciada",
+      "texto": "powershell: Teste exit 0",
+      "tipo": "info",
+      "chave": "ev:tarefa:task:ini:t_mx3rict9m4xtb",
+      "criado": 1796073031774
+    },
+    {
+      "titulo": "Tarefa concluída",
+      "texto": "Teste exit 0: APROVADO: o executor relata conclusão e o revisor concorda, mas não há comando de verificação independente: comando term",
+      "tipo": "sucesso",
+      "chave": "ev:tarefa:task:fim:t_mx3rict9m4xtb:1",
+      "criado": 1796073032190
+    },
+    {
+      "titulo": "Tarefa concluída e verificada ✓",
+      "texto": "Teste exit 0: o executor relata conclusão e o revisor concorda, mas não há comando de verificação independente: comando terminou com sucesso",
+      "tipo": "sucesso",
+      "chave": "task:t_mx3rict9m4xtb:1",
+      "criado": 1796073032191
+    },
+    {
+      "titulo": "Tarefa iniciada",
+      "texto": "powershell: Teste exit 1",
+      "tipo": "info",
+      "chave": "ev:tarefa:task:ini:t_mx3ridl5a2li2",
+      "criado": 1796073032778
+    },
+    {
+      "titulo": "Tarefa falhou",
+      "texto": "Teste exit 1: REPROVADO: comando falhou (código 1)",
+      "tipo": "erro",
+      "chave": "ev:tarefa:task:fim:t_mx3ridl5a2li2:1",
+      "criado": 1796073033243
+    },
+    {
+      "titulo": "Tarefa com problema",
+      "texto": "Teste exit 1: comando falhou (código 1)",
+      "tipo": "erro",
+      "chave": "task:t_mx3ridl5a2li2:1",
+      "criado": 1796073033243
+    },
+    {
+      "titulo": "Tarefa iniciada",
+      "texto": "claude_gratis: Teste limite de modelo",
+      "tipo": "info",
+      "chave": "ev:tarefa:task:ini:t_mx3ried5hq9d3",
+      "criado": 1796073033786
+    },
+    {
+      "titulo": "Modelo no limite",
+      "texto": "Teste limite de modelo: modelo gratis indisponível; trocando para outro modelo gratuito",
+      "tipo": "info",
+      "chave": "limite:claude_gratis:t_mx3ried5hq9d3",
+      "criado": 1796073033788
+    },
+    {
+      "titulo": "Serviço fora do ar: OmniRoute",
+      "texto": "OmniRoute parou de responder (porta 1 não respondeu: fetch failed)",
+      "tipo": "erro",
+      "chave": "ev:servico:servico:OmniRoute",
+      "criado": 1796073035845
+    },
+    {
+      "titulo": "Serviço recuperado: OmniRoute",
+      "texto": "OmniRoute voltou a responder (porta 20128 respondeu HTTP 401)",
+      "tipo": "sucesso",
+      "chave": "ev:servico:servico:OmniRoute:ok",
+      "criado": 1796073035961
+    },
+    {
+      "titulo": "Tarefa iniciada",
+      "texto": "tarefa duplicada de teste",
+      "tipo": "info",
+      "chave": "ev:tarefa:task:ini:t_dup_teste",
+      "criado": 1796073035966
+    }
+  ],
+  "eventosOperacionais": [
+    {
+      "id": 10,
+      "tipo": "tarefa",
+      "titulo": "Tarefa iniciada",
+      "texto": "tarefa duplicada de teste",
+      "chave": "task:ini:t_dup_teste",
+      "criado": 1796073036473
+    },
+    {
+      "id": 9,
+      "tipo": "tarefa",
+      "titulo": "Tarefa iniciada",
+      "texto": "tarefa duplicada de teste",
+      "chave": "task:ini:t_dup_teste",
+      "criado": 1796073035965
+    },
+    {
+      "id": 8,
+      "tipo": "recuperacao",
+      "titulo": "Serviço recuperado: OmniRoute",
+      "texto": "OmniRoute voltou a responder (porta 20128 respondeu HTTP 401)",
+      "chave": "",
+      "criado": 1796073035961
+    },
+    {
+      "id": 7,
+      "tipo": "servico",
+      "titulo": "Serviço recuperado: OmniRoute",
+      "texto": "OmniRoute voltou a responder (porta 20128 respondeu HTTP 401)",
+      "chave": "servico:OmniRoute:ok",
+      "criado": 1796073035961
+    },
+    {
+      "id": 6,
+      "tipo": "servico",
+      "titulo": "Serviço fora do ar: OmniRoute",
+      "texto": "OmniRoute parou de responder (porta 1 não respondeu: fetch failed)",
+      "chave": "servico:OmniRoute",
+      "criado": 1796073035844
+    },
+    {
+      "id": 5,
+      "tipo": "tarefa",
+      "titulo": "Tarefa iniciada",
+      "texto": "claude_gratis: Teste limite de modelo",
+      "chave": "task:ini:t_mx3ried5hq9d3",
+      "criado": 1796073033786
+    },
+    {
+      "id": 4,
+      "tipo": "tarefa",
+      "titulo": "Tarefa falhou",
+      "texto": "Teste exit 1: REPROVADO: comando falhou (código 1)",
+      "chave": "task:fim:t_mx3ridl5a2li2:1",
+      "criado": 1796073033242
+    },
+    {
+      "id": 3,
+      "tipo": "tarefa",
+      "titulo": "Tarefa iniciada",
+      "texto": "powershell: Teste exit 1",
+      "chave": "task:ini:t_mx3ridl5a2li2",
+      "criado": 1796073032778
+    },
+    {
+      "id": 2,
+      "tipo": "tarefa",
+      "titulo": "Tarefa concluída",
+      "texto": "Teste exit 0: APROVADO: o executor relata conclusão e o revisor concorda, mas não há comando de verificação independente: comando term",
+      "chave": "task:fim:t_mx3rict9m4xtb:1",
+      "criado": 1796073032190
+    },
+    {
+      "id": 1,
+      "tipo": "tarefa",
+      "titulo": "Tarefa iniciada",
+      "texto": "powershell: Teste exit 0",
+      "chave": "task:ini:t_mx3rict9m4xtb",
+      "criado": 1796073031774
+    }
+  ],
+  "estadoAgora": {
+    "agentes": [
+      {
+        "agente": "claude",
+        "tarefasAtivas": 0,
+        "ultimoFim": 0,
+        "limiteRecente": 0
+      },
+      {
+        "agente": "claude_gratis",
+        "tarefasAtivas": 0,
+        "ultimoFim": 0,
+        "limiteRecente": 0
+      },
+      {
+        "agente": "codex",
+        "tarefasAtivas": 0,
+        "ultimoFim": 0,
+        "limiteRecente": 0
+      }
+    ],
+    "servicos": {
+      "Gestor": {
+        "ok": true,
+        "detalhe": "este processo está rodando (o evento é avaliado dentro dele)",
+        "desde": 1796073031775
+      },
+      "OmniRoute": {
+        "ok": true,
+        "detalhe": "porta 20128 respondeu HTTP 401",
+        "desde": 1796073035961
+      },
+      "Tailscale": {
+        "ok": false,
+        "detalhe": "tailscale não respondeu: spawn C:\\Program Files\\Tailscale\\tailscale.exe ENOENT",
+        "desde": 1796073031786
+      }
+    },
+    "hora": "2026-11-30T21:10:37.989Z"
+  }
+}
