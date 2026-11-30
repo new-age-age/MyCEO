@@ -43,6 +43,14 @@ export async function iniciarAlteracao({ objetivo, titulo = "", origem = "gestor
   if (!objetivo) throw new Error("descreva a alteração");
   // Advisor Strategy: o executor gratuito implementa; Claude Pro (claude) e Codex ficam como alternativas
   if (!["claude_gratis", "codex", "claude"].includes(executor)) throw new Error("executor inválido para autodesenvolvimento");
+  // libera trava presa: tarefa da alteração já encerrada sem task_done (ex.: cancelada pelo supervisor)
+  for (const x of db.prepare("SELECT id,tarefa FROM autodev WHERE estado='desenvolvendo'").all()) {
+    const tx = x.tarefa ? getTask(x.tarefa) : null;
+    if (!tx || ["cancelada", "falhou", "nao_confirmada"].includes(tx.estado)) {
+      up(x.id, { estado: "falhou", detalhe: `trava liberada: tarefa ${tx ? tx.estado : "inexistente"}` });
+      audit("autodev", "trava_liberada", `${x.id} (tarefa ${x.tarefa || "-"} ${tx ? tx.estado : "inexistente"})`);
+    }
+  }
   const ativa = db.prepare("SELECT id FROM autodev WHERE estado IN ('preparando','desenvolvendo','publicando')").get();
   if (ativa) throw new Error(`já há uma alteração do app em andamento (${ativa.id}); uma por vez`);
   const id = uid("ad_");
