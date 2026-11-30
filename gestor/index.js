@@ -19,7 +19,7 @@ import { initMCP, mcpStatus } from "./mcp.js";
 import { systemStats } from "./pc.js";
 import { SEED } from "./seed.js";
 import { iniciarMonitor, listarCapacidades, testarCapacidade, testarTodas, listarModelos } from "./capacidades.js";
-import { conferirPublicacaoAoIniciar, listAutodev } from "./autodev.js";
+import { conferirPublicacaoAoIniciar, listAutodev, iniciarAlteracao } from "./autodev.js";
 
 export function mountGestor(app, server, { config, auth }) {
   const g = config.gestor || {};
