@@ -21,12 +21,13 @@ export function cleanEnv(extra = {}) {
   return { ...env, ...extra };
 }
 
-export function runPS(command, { timeoutMs = 60000, cwd, maxOut = 20000 } = {}) {
+export function runPS(command, { timeoutMs = 60000, cwd, maxOut = 20000, onSpawn } = {}) {
   return new Promise(resolve => {
     const t0 = Date.now();
     // -EncodedCommand evita qualquer problema de aspas
     const enc = Buffer.from("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; " + command, "utf16le").toString("base64");
     const p = spawn(PS, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-EncodedCommand", enc], { cwd: cwd || os.homedir(), env: cleanEnv(), windowsHide: true });
+    if (onSpawn) try { onSpawn(p); } catch {} // expõe o processo real (cancelamento via taskkill)
     let out = "", err = "";
     const cap = (s, add) => (s.length < maxOut ? s + add : s);
     p.stdout.on("data", d => (out = cap(out, d.toString("utf8"))));
