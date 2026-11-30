@@ -61,7 +61,9 @@ function fmtData() {
 
 export function buildSystem(canal, userText) {
   const { claudeMd, extra } = lerIdentidade();
-  const { fixas, relevantes } = mem.recall(userText);
+  // projeto em foco: citado na fala → as memórias dele entram no contexto
+  const projetoFoco = mem.detectarProjeto(userText);
+  const { fixas, relevantes, decisoes, doProjeto } = mem.recall(userText, 8, { projeto: projetoFoco });
   const projetos = mem.listProjects().slice(0, 25);
   const tarefas = activeTasks();
   const recentes = db.prepare("SELECT id,titulo,estado,veredito FROM tasks WHERE estado IN ('concluida','falhou') AND finalizado>? ORDER BY finalizado DESC LIMIT 5").all(now() - 48 * 3600e3);
@@ -78,6 +80,8 @@ export function buildSystem(canal, userText) {
     extra ? `INSTRUÇÕES ADICIONAIS DA CEO (perfil do Gestor no app):\n${extra}` : "",
     `MEMÓRIA — instruções permanentes e preferências:\n${fixas.map(m => `#${m.id} [${m.categoria}] ${m.texto}`).join("\n") || "(nenhuma)"}`,
     `MEMÓRIA — relevante para este assunto:\n${relevantes.map(m => `#${m.id} [${m.categoria}${m.projeto ? "/" + m.projeto : ""}${m.confianca === "auto" ? ", extraída automaticamente" : ""}] ${m.texto}`).join("\n") || "(nada encontrado; use memoria_buscar se precisar)"}`,
+    `MEMÓRIA — decisões recentes (já decidido, não reabra sem motivo):\n${decisoes.map(m => `#${m.id} [${m.categoria}${m.projeto ? "/" + m.projeto : ""}] ${m.texto}`).join("\n") || "(nenhuma decisão registrada)"}`,
+    doProjeto.length ? `MEMÓRIA — do projeto em foco (${projetoFoco}):\n${doProjeto.map(m => `#${m.id} [${m.categoria}] ${m.texto}`).join("\n")}` : "",
     `PROJETOS (${projetos.length}):\n${projetos.map(p => `• ${p.nome} [${p.status}] (prioridade ${["", "baixa", "média", "alta"][p.prioridade] || p.prioridade})${p.prazo ? " prazo " + p.prazo : ""} — próximo: ${p.proximo_passo || "sem dado"}`).join("\n") || "(nenhum cadastrado)"}`,
     `TAREFAS EM ANDAMENTO:\n${tarefas.map(t => `${t.id} [${t.estado}] ${t.executor}: ${t.titulo} — ${t.progresso}`).join("\n") || "(nenhuma)"}${recentes.length ? `\nFINALIZADAS (48h):\n${recentes.map(t => `${t.id} [${t.estado}] ${t.titulo} — ${t.veredito.slice(0, 100)}`).join("\n")}` : ""}`,
     `CAPACIDADES COMPROVADAS POR TESTE (só afirme que consegue algo se estiver FUNCIONAL; detalhes: ferramenta capacidades):\n${resumoCapacidades()}`,
@@ -167,6 +171,16 @@ async function turn(userText, opts) {
   mem.getOrCreateConversation(conversa, canal);
   const t0 = Date.now();
   mem.addMessage(conversa, "user", userText, { canal });
+  // memória permanente: diretivas ("sempre", "nunca", "prefiro", "não quero") e
+  // decisões ditas pela CEO entram no banco sem depender do modelo, com a
+  // categoria certa — e voltam ao contexto de toda conversa nova.
+  try {
+    const projeto = mem.detectarProjeto(userText);
+    const n = mem.registrarDiretivas(userText, { projeto, origem: "ceo:" + canal });
+    if (n) audit("gestor", "memoria_diretiva_auto", `${n} diretiva(s) registradas de: ${String(userText).slice(0, 120)}`, "gravado");
+    const d = mem.registrarDecisoes(userText, { projeto, origem: "ceo:" + canal });
+    if (d) audit("gestor", "memoria_decisao_auto", `${d} decisão(ões) registrada(s) de: ${String(userText).slice(0, 120)}`, "gravado");
+  } catch {}
 
   const det = await deterministic(userText, canal);
   if (det) {
@@ -315,4 +329,9 @@ export async function consolidate() {
 // Eventos do sistema entram na conversa principal (o Gestor fica sabendo)
 bus.on("task_done", t => {
   mem.addMessage(mem.MAIN, "evento", `Tarefa ${t.id} "${t.titulo}" terminou: ${t.estado.toUpperCase()} — ${t.veredito.slice(0, 300)}`);
+  // tarefa que já falhou e agora foi verificada/aprovada → aprendizado permanente
+  try {
+    const r = mem.registrarAprendizadoTarefa(t);
+    if (r) audit("gestor", "memoria_erro_solucao", `tarefa ${t.id}: erro e solução gravados (#${r.id})`, "gravado");
+  } catch {}
 });
