@@ -21,6 +21,7 @@ import { SEED } from "./seed.js";
 import { iniciarMonitor, listarCapacidades, testarCapacidade, testarTodas, listarModelos } from "./capacidades.js";
 import { conferirPublicacaoAoIniciar, listAutodev, iniciarAlteracao } from "./autodev.js";
 import { listarPlano, resumoPlano, adicionarEtapa, atualizarEtapa, tickPlano, iniciarSupervisorPlano } from "./plano.js";
+import { listarEventosOperacionais, estadoOperacional, iniciarMonitorEventos } from "./monitor-eventos.js";
 
 export function mountGestor(app, server, { config, auth }) {
   const g = config.gestor || {};
@@ -35,6 +36,7 @@ export function mountGestor(app, server, { config, auth }) {
   // automação "Monitoramento Stickers LINE" de hora em hora, em paralelo.
   if (!process.env.GESTOR_SEM_MONITOR) startScheduler();
   if (!process.env.GESTOR_SEM_MONITOR) iniciarMonitor();
+  if (!process.env.GESTOR_SEM_MONITOR) iniciarMonitorEventos();
   iniciarSupervisorPlano();
   conferirPublicacaoAoIniciar(Number(process.env.JAYS_PORT) || config.port || 3777);
   initMCP(config.mcpServers || {}).then(r => Object.keys(r).length && console.log("  MCP:", JSON.stringify(r)));
@@ -156,6 +158,12 @@ export function mountGestor(app, server, { config, auth }) {
   }));
   r.patch("/plano/:codigo", wrap((req, res) => ok(res, atualizarEtapa(req.params.codigo, req.body || {}))));
   r.post("/plano/tick", wrap(async (req, res) => { await tickPlano(); ok(res, resumoPlano()); }));
+
+  // ---------- Eventos operacionais (monitor de eventos) ----------
+  r.get("/eventos-operacionais", wrap((req, res) => ok(res, {
+    agora: estadoOperacional(),
+    eventos: listarEventosOperacionais(Number(req.query.limite) || 100),
+  })));
 
   // ---------- Eventos em tempo real (SSE) para a interface ----------
   r.get("/eventos", (req, res) => {

@@ -112,6 +112,20 @@
   }
 
   const VIEWS = {
+    async agora() {
+      const { agora, eventos } = await api("/eventos-operacionais");
+      const bloco = [];
+      bloco.push(`<h4>Agora</h4><p class="hint">Estado atual dos agentes e serviços do Gestor, com os últimos eventos operacionais.</p>`);
+      bloco.push(`<div class="row"><div class="t">Agentes</div><div class="m">${(agora.agentes || []).map(a =>
+        `<span class="tag ${a.tarefasAtivas ? "run" : ""}">${esc(a.agente)}</span>${a.tarefasAtivas ? ` ${a.tarefasAtivas} ativa(s)` : " livre"}${a.limiteRecente ? ` · <span class="tag warn">no limite</span>` : ""}${a.ultimoFim ? ` · último fim ${quando(a.ultimoFim)}` : ""}`).join("<br>") || "—"}</div></div>`);
+      const SV = Object.entries(agora.servicos || {});
+      bloco.push(`<div class="row"><div class="t">Serviços</div><div class="m">${SV.map(([n, s]) =>
+        `<span class="tag ${s.ok === true ? "ok" : s.ok === false ? "bad" : "warn"}">${esc(n)}</span> ${esc(s.detalhe || "")}`).join("<br>") || "—"}</div></div>`);
+      bloco.push(`<h4 style="margin-top:14px">Últimos eventos operacionais</h4>${(eventos || []).slice(0, 50).map(e =>
+        `<div class="row"><div class="t"><span class="tag ${e.tipo === "servico" ? (e.chave?.endsWith(":ok") ? "ok" : "bad") : ""}">${esc(e.tipo)}</span>${esc(e.titulo)}</div>
+        <div class="m">${esc(e.texto)} · ${quando(e.criado)}</div></div>`).join("") || '<p class="hint">Nenhum evento ainda.</p>'}`);
+      return bloco.join("");
+    },
     async tarefas() {
       const ts = await api("/tarefas");
       return `<h4>Tarefas do Gestor</h4><p class="hint">Trabalhos delegados ao Claude Code, Codex ou PowerShell. O Gestor verifica cada entrega antes de dar como concluída.</p>
