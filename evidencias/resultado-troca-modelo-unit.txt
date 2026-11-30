@@ -1,0 +1,13 @@
+PASSOU proximoModelo avança circularmente — circular em 4 modelos + casos limite
+PASSOU modelosGratis monta a lista a partir do combo — 5 modelos: gratis + 4 do combo
+PASSOU modelosGratis usa cache de 5 minutos — 3 chamadas → 1 consulta HTTP
+PASSOU modelosGratis faz fallback para [gratis] quando a consulta falha — erro de rede e HTTP 503 → ['gratis']
+PASSOU modelosGratis respeita GESTOR_MODELOS_GRATIS — 3 modelos do env, 0 consultas HTTP
+PASSOU forcarTrocaModelo troca o modelo e preserva checkpoints — gratis → gemini/gemini-3.5-flash; 2 checkpoints preservados
+PASSOU forcarTrocaModelo avança na lista a cada chamada — gratis → gemini → nvidia
+PASSOU tarefas claude_gratis registram o modelo — coluna modelo presente, valor inicial 'gratis'
+PASSOU RX_LIMITE reconhece as mensagens reais de limite — 4 mensagens reais detectadas, 0 falsos positivos
+PASSOU limite 429 do claude_gratis agenda a troca e a retomada troca o modelo — aguardando ~60 s → gratis → gemini, de volta à fila com checkpoint
+PASSOU todos os modelos no limite: após 6 trocas a espera vira backoff longo — 6 trocas de 1 min, depois espera de 30 min
+TODOS OS CASOS PASSARAM
+EXIT_CODE: 0
