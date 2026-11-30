@@ -241,6 +241,11 @@ function salvarProgresso(s) {
     diagnosticado=excluded.diagnosticado,verificado=excluded.verificado`)
     .run(s.task, s.digital, s.checkpoints, s.ultimo_real, s.diagnosticado, s.verificado);
 }
+// Codex com cota esgotada recentemente (6 h): não adianta trocar para ele.
+export function codexSemCota(agora = Date.now()) {
+  return !!db.prepare(`SELECT 1 FROM task_events e JOIN tasks t ON t.id=e.task WHERE t.executor='codex'
+    AND e.criado > ? AND (e.texto LIKE '%usage limit%' OR e.texto LIKE '%hit your limit%') LIMIT 1`).get(agora - 6 * 3600e3);
+}
 let verificandoProgresso = null;
 // Chamadas concorrentes (pump agendado x chamada direta) esperam a anterior em vez de serem descartadas.
 export async function verificarProgressoReal(agora = Date.now()) {
@@ -282,10 +287,10 @@ async function verificarProgressoRealAgora(agora) {
         if (retomada?.estado !== "fila") continue;
         let executor = t.executor, objetivo = t.objetivo;
         if (!/\[sem_fallback\]/i.test(objetivo)) {
-          if (executor === "claude_gratis") executor = "codex";
+          if (executor === "claude_gratis" && !codexSemCota(agora)) executor = "codex";
           else if (executor === "codex" && /limite do Codex/i.test(avaliacao.causa)) executor = "claude_gratis";
         }
-        if (executor === "codex" && t.executor === "codex" && !objetivo.includes("[NOVA ESTRATEGIA]")) {
+        if (executor === t.executor && !objetivo.includes("[NOVA ESTRATEGIA]")) {
           objetivo += "\n\n[NOVA ESTRATEGIA] implemente direto o menor passo verificavel, sem nova investigacao";
         }
         upd(t.id, { executor, objetivo, sessao_executor: "" });

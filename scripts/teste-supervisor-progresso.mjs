@@ -26,7 +26,7 @@ try {
   git("-c", "user.name=Teste Supervisor", "-c", "user.email=supervisor@example.invalid", "commit", "-m", "base de teste");
 
   const { impressaoDigital, avaliarProgresso } = await import("../gestor/progresso.js");
-  const { verificarProgressoReal, verificarSemProgresso, getTask, taskEvents, checkpoint, listCheckpoints, buildPrompt } = await import("../gestor/tasks.js");
+  const { verificarProgressoReal, verificarSemProgresso, codexSemCota, getTask, taskEvents, checkpoint, listCheckpoints, buildPrompt } = await import("../gestor/tasks.js");
   ({ db } = await import("../gestor/db.js"));
   const { setEmergency } = await import("../gestor/permissions.js");
   const min = 60000;
@@ -173,6 +173,19 @@ try {
       // Evita que o pump agendado inicie a tarefa durante a próxima consulta Git.
       db.prepare("UPDATE tasks SET estado='cancelada' WHERE id=?").run(t.id);
     }
+  });
+
+  caso("Codex sem cota: claude_gratis não troca para codex e recebe nova estratégia", async () => {
+    const cx = await nova({ executor: "codex" });
+    evento(cx.id, "erro", "You've hit your usage limit. Upgrade to Pro", base + 20 * min);
+    db.prepare("UPDATE tasks SET estado='falhou' WHERE id=?").run(cx.id);
+    assert.equal(codexSemCota(base + 20 * min), true);
+    const t = await nova();
+    assert.equal((await verificar(t, 21)).acao, "trocar");
+    assert.equal(getTask(t.id).executor, "claude_gratis");
+    assert.match(getTask(t.id).objetivo, /\[NOVA ESTRATEGIA\]/);
+    assert.equal(codexSemCota(base + 8 * 60 * min), false, "cota volta a ser considerada após 6 h");
+    db.prepare("UPDATE tasks SET estado='cancelada' WHERE id=?").run(t.id);
   });
 
   caso("sem tentativas disponíveis não troca executor fora da fila", async () => {
