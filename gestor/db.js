@@ -126,6 +126,15 @@ CREATE TABLE IF NOT EXISTS task_checkpoints (
 );
 CREATE INDEX IF NOT EXISTS idx_chk ON task_checkpoints(task, id);
 
+CREATE TABLE IF NOT EXISTS task_progresso (
+  task TEXT PRIMARY KEY,
+  digital TEXT,
+  checkpoints INTEGER,
+  ultimo_real INTEGER,
+  diagnosticado INTEGER DEFAULT 0,
+  verificado INTEGER
+);
+
 CREATE TABLE IF NOT EXISTS automations (
   id TEXT PRIMARY KEY,
   nome TEXT NOT NULL,
