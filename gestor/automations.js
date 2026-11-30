@@ -42,11 +42,25 @@ export function describeAgenda(agenda) {
   return "?";
 }
 
+// Caminho de unidade escrito sem barras (ex.: C:UsersJUx.py) é inválido no
+// PowerShell: o Windows entende "C:" como a unidade CURRENT do processo e
+// "UsersJUx.py" como nome relativo. Em 29/11 a automação "Monitoramento Stickers
+// LINE" foi gravada assim e executou por 12 h em paralelo com a produção.
+// Aceita-se apenas a forma com barras: C:/Users/JU/x.py (ou C:\Users\JU\x.py).
+const CAMINHO_UNIDADE_SEM_BARRAS = /\b[A-Za-z]:[^\\/\s"]/;
+export function rejeitarCaminhoSemBarras(comando, onde) {
+  const txt = String(comando || "");
+  if (!CAMINHO_UNIDADE_SEM_BARRAS.test(txt)) return;
+  const achado = txt.match(/\b[A-Za-z]:[^\\/\s"']*/);
+  throw new Error(`caminho sem barras em ${onde}: "${achado ? achado[0] : ""}" — use o caminho com barras (ex.: "C:/Users/JU/arquivo.py")`);
+}
+
 export function createAutomation({ nome, objetivo, agenda, acao, condicao = "", permissoes = [] }, quem = "gestor") {
   if (!nome || !objetivo) throw new Error("nome e objetivo obrigatórios");
   const ag = parseJSON(agenda, null), ac = parseJSON(acao, null);
   if (!ag?.tipo) throw new Error("agenda inválida");
   if (!ac?.tipo || !["gestor", "tarefa", "powershell"].includes(ac.tipo)) throw new Error("ação inválida (gestor | tarefa | powershell)");
+  if (ac.tipo === "powershell") rejeitarCaminhoSemBarras(ac.comando, "comando da ação");
   const prox = nextRun(ag);
   if (!prox) throw new Error("agenda não gera próxima execução");
   const id = uid("au_");

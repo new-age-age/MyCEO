@@ -30,7 +30,10 @@ export function mountGestor(app, server, { config, auth }) {
   const nSkills = indexSkills();
   const rec = recoverTasks();
   setGestorRunner((prompt, ctx) => gestorHeadless(prompt, ctx));
-  startScheduler();
+  // O agendador de automações NUNCA roda numa instância de teste/verificação
+  // (GESTOR_SEM_MONITOR=1): em 29/11 uma cópia da produção subiu e executou a
+  // automação "Monitoramento Stickers LINE" de hora em hora, em paralelo.
+  if (!process.env.GESTOR_SEM_MONITOR) startScheduler();
   if (!process.env.GESTOR_SEM_MONITOR) iniciarMonitor();
   iniciarSupervisorPlano();
   conferirPublicacaoAoIniciar(Number(process.env.JAYS_PORT) || config.port || 3777);
