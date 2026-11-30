@@ -19,6 +19,7 @@ import { runPS, cleanEnv, resolvePath } from "./pc.js";
 import { complete } from "./llm.js";
 import { notify } from "./notify.js";
 import { redact } from "./security.js";
+import { impressaoDigital, avaliarProgresso } from "./progresso.js";
 
 const LIMITES = { claude: 1, claude_gratis: 1, codex: 1, powershell: 2 };
 const MAX_PESADAS = 2;          // claude+codex simultâneos no total
@@ -147,10 +148,10 @@ export function interromperTarefa(id, quem = "supervisor") {
   const t = getTask(id);
   if (!t) throw new Error("tarefa não encontrada");
   if (["enviada", "recebida", "executando"].includes(t.estado)) {
-    interrompidos.add(id);
     const r = running.get(id);
+    if (r) interrompidos.add(id);
     if (r?.proc?.pid) killTree(r.proc.pid);
-    running.delete(id);
+    // O slot só é liberado pelo close do processo; taskkill é assíncrono.
     checkpoint(id, "interrompida por " + quem, "interrompida");
     try {
       const reinterrompida = getTask(id);
@@ -172,8 +173,8 @@ export function interromperTarefa(id, quem = "supervisor") {
 
 // ---------- Detector de falta de progresso ----------
 function minutosSemProgresso() {
-  const v = parseFloat(process.env.GESTOR_SEM_PROGRESSO_MIN ?? "12");
-  return Number.isFinite(v) && v >= 0 ? v : 12;
+  const v = parseFloat(process.env.GESTOR_SEM_PROGRESSO_MIN ?? "20");
+  return Number.isFinite(v) && v >= 0 ? v : 20;
 }
 function normArq(a) { return String(a || "").trim().replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase(); }
 function parseBriefing(t) { try { return JSON.parse(t.briefing || "{}"); } catch { return {}; } }
@@ -197,8 +198,12 @@ export function verificarSemProgresso(agora = Date.now()) {
   const min = minutosSemProgresso();
   const limiteMs = min * 60e3;
   const afetadas = [];
-  if (limiteMs === 0) return afetadas;
+  if (limiteMs === 0 || emergencyActive()) return afetadas;
   for (const t of db.prepare("SELECT * FROM tasks WHERE estado IN ('recebida','executando')").all()) {
+    // A rede de segurança respeita a tolerância limitada para comandos longos.
+    const estado = db.prepare("SELECT * FROM task_progresso WHERE task=?").get(t.id);
+    if (estado && avaliarProgresso(t, agora, { estado, digital: estado.digital, checkpoints: estado.checkpoints,
+      ultimoEvento: t.progresso, processoVivo: processoVivo(t) }).acao === "legitimo") continue;
     const ref = t.ultima_atividade || t.iniciado || 0;
     if (!ref || agora - ref < limiteMs) continue;
     // powershell sem saída não emite eventos de progresso; usa o tempo desde o início
@@ -217,6 +222,79 @@ export function verificarSemProgresso(agora = Date.now()) {
     afetadas.push(t.id);
   }
   return afetadas;
+}
+
+function configMin(nome, padrao) {
+  const n = Number(process.env[nome] ?? padrao);
+  return Number.isFinite(n) && n >= 0 ? n : padrao;
+}
+function processoVivo(t) {
+  const proc = running.get(t.id)?.proc;
+  const pid = proc?.pid || t.pid;
+  if (!pid || (proc && (proc.exitCode != null || proc.signalCode != null))) return false;
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+function salvarProgresso(s) {
+  db.prepare(`INSERT INTO task_progresso(task,digital,checkpoints,ultimo_real,diagnosticado,verificado)
+    VALUES(?,?,?,?,?,?) ON CONFLICT(task) DO UPDATE SET digital=excluded.digital,
+    checkpoints=excluded.checkpoints,ultimo_real=excluded.ultimo_real,
+    diagnosticado=excluded.diagnosticado,verificado=excluded.verificado`)
+    .run(s.task, s.digital, s.checkpoints, s.ultimo_real, s.diagnosticado, s.verificado);
+}
+let verificandoProgresso = null;
+// Chamadas concorrentes (pump agendado x chamada direta) esperam a anterior em vez de serem descartadas.
+export async function verificarProgressoReal(agora = Date.now()) {
+  while (verificandoProgresso) await verificandoProgresso.catch(() => {});
+  const p = verificarProgressoRealAgora(agora);
+  verificandoProgresso = p;
+  try { return await p; } finally { if (verificandoProgresso === p) verificandoProgresso = null; }
+}
+async function verificarProgressoRealAgora(agora) {
+  const resultados = [];
+  if (emergencyActive()) return resultados;
+  {
+    const intervalo = configMin("GESTOR_PROGRESSO_INTERVALO_MIN", 5) * 60e3;
+    for (const tarefa of db.prepare("SELECT * FROM tasks WHERE estado IN ('recebida','executando')").all()) {
+      if (emergencyActive()) break;
+      const estado = db.prepare("SELECT * FROM task_progresso WHERE task=?").get(tarefa.id);
+      if (estado?.verificado && agora - estado.verificado < intervalo) continue;
+      const digital = await impressaoDigital(tarefa.diretorio);
+      // Enquanto git roda, a tarefa pode terminar, reiniciar ou ser cancelada.
+      const t = getTask(tarefa.id);
+      if (emergencyActive()) break;
+      if (!t || !["recebida", "executando"].includes(t.estado) || t.tentativas !== tarefa.tentativas) continue;
+      const eventos = taskEvents(t.id, 30);
+      const checkpoints = db.prepare("SELECT COUNT(*) AS n FROM task_checkpoints WHERE task=?").get(t.id).n;
+      const checkpointSaida = db.prepare(`SELECT MAX(criado) AS em FROM task_events WHERE task=?
+        AND tipo IN ('progresso','saida','ferramenta') AND upper(texto) LIKE '%CHECKPOINT:%'`).get(t.id).em || 0;
+      const ultimaFerramenta = [...eventos].reverse().find(e => ["progresso", "ferramenta"].includes(e.tipo));
+      const avaliacao = avaliarProgresso(t, agora, { estado, digital, checkpoints, checkpointSaida,
+        ultimoEvento: t.progresso || ultimaFerramenta?.texto || "", processoVivo: processoVivo(t), eventos,
+        diagMin: configMin("GESTOR_DIAG_MIN", 10), trocaMin: configMin("GESTOR_TROCA_MIN", 15) });
+      salvarProgresso(avaliacao.estado);
+      resultados.push({ id: t.id, ...avaliacao });
+      if (avaliacao.acao === "diagnosticar") {
+        ev(t.id, "diagnostico", `sem progresso real há ${Math.floor(avaliacao.minutos)} min: ${avaliacao.causa}`);
+      } else if (avaliacao.acao === "trocar") {
+        const motivo = `sem progresso real ha ${Math.floor(avaliacao.minutos)} min: ${avaliacao.causa}`;
+        checkpoint(t.id, motivo, "sem_progresso");
+        const retomada = interromperTarefa(t.id, "supervisor de progresso real");
+        if (retomada?.estado !== "fila") continue;
+        let executor = t.executor, objetivo = t.objetivo;
+        if (!/\[sem_fallback\]/i.test(objetivo)) {
+          if (executor === "claude_gratis") executor = "codex";
+          else if (executor === "codex" && /limite do Codex/i.test(avaliacao.causa)) executor = "claude_gratis";
+        }
+        if (executor === "codex" && t.executor === "codex" && !objetivo.includes("[NOVA ESTRATEGIA]")) {
+          objetivo += "\n\n[NOVA ESTRATEGIA] implemente direto o menor passo verificavel, sem nova investigacao";
+        }
+        upd(t.id, { executor, objetivo, sessao_executor: "" });
+        ev(t.id, "troca_executor", `${t.executor} → ${executor}: ${motivo}`);
+        audit("supervisor-progresso", "troca_executor", `${t.id}: ${t.executor} → ${executor}: ${motivo}`);
+      }
+    }
+  }
+  return resultados;
 }
 
 // Arquivos do briefing de t que também estão no briefing de outra tarefa ativa
@@ -249,10 +327,12 @@ function killTree(pid) { try { spawn("taskkill", ["/pid", String(pid), "/t", "/f
 
 // ---------- Agendador da fila ----------
 let pumping = false;
-export function pump() {
+export async function pump() {
   if (pumping) return;
   pumping = true;
   try {
+    if (emergencyActive()) return;
+    await verificarProgressoReal();
     if (emergencyActive()) return;
     // tarefas sem progresso há tempo demais: interrompe e devolve à fila (retomando do checkpoint)
     verificarSemProgresso();
@@ -263,6 +343,7 @@ export function pump() {
     }
     const fila = db.prepare("SELECT * FROM tasks WHERE estado IN ('fila','aguardando_execucao') ORDER BY criado").all();
     for (const t of fila) {
+      if (running.has(t.id)) continue; // aguarda o encerramento do executor interrompido
       const emUso = [...running.values()].filter(r => r.executor === t.executor || (r.executor.startsWith("claude") && t.executor.startsWith("claude"))).length;
       const pesadas = [...running.values()].filter(r => r.executor !== "powershell").length;
       if (emUso >= (LIMITES[t.executor] || 1)) continue;
@@ -284,7 +365,8 @@ export function pump() {
       }
       start(t);
     }
-  } finally { pumping = false; }
+  } catch (e) { audit("supervisor-progresso", "erro_pump", e.message, "erro"); }
+  finally { pumping = false; }
 }
 setInterval(pump, 15000).unref();
 
@@ -357,6 +439,9 @@ export function buildPrompt(t) {
 
 function start(t) {
   const tentativas = t.tentativas + 1;
+  // Cada tentativa recebe sua própria janela, sem herdar o tempo da anterior.
+  salvarProgresso({ task: t.id, digital: "", checkpoints: listCheckpoints(t.id).length,
+    ultimo_real: now(), diagnosticado: 0, verificado: 0 });
   setEstado(t.id, t.executor === "powershell" ? "executando" : "enviada", { tentativas, iniciado: t.iniciado || now(), progresso: t.executor === "powershell" ? "executando comando" : "iniciando o executor" }, `tentativa ${tentativas} (${t.executor})`);
   const antes = snapshot(t.diretorio);
   const cwd = t.diretorio || os.homedir();
@@ -390,6 +475,7 @@ function start(t) {
 
   if (!proc) {
     running.set(t.id, { proc: { pid: 0 }, executor: t.executor });
+    upd(t.id, { progresso: t.objetivo.slice(0, 200) });
     evid(t.id, "comandos", [t.objetivo.slice(0, 2000)]);
     runPS(t.objetivo, { cwd, timeoutMs: TIMEOUT_MIN.powershell * 60e3, maxOut: 30000, onSpawn: p => {
       // processo real exposto: cancelamento/interrupção consegue matar o comando de verdade
@@ -398,7 +484,7 @@ function start(t) {
       upd(t.id, { pid: p.pid });
     } }).then(r => {
       running.delete(t.id);
-      if (interrompidos.delete(t.id)) return; // interrupção solicitada: interromperTarefa cuida do estado
+      if (interrompidos.delete(t.id)) { setImmediate(pump); return; }
       upd(t.id, { codigo_retorno: r.codigo ?? (r.ok ? 0 : 1) });
       finish(t.id, r.ok ? 0 : 1, (r.saida + (r.erro ? "\n[erro] " + r.erro : "")).trim(), antes, null);
     });
@@ -417,14 +503,27 @@ function start(t) {
   const timer = setTimeout(() => { ev(t.id, "tempo", "tempo limite atingido"); killTree(proc.pid); }, (TIMEOUT_MIN[t.executor] || 45) * 60e3);
   let buf = "";
   let lastProg = 0;
+  function registrarCheckpoints(texto) {
+    for (const linha of String(texto || "").split("\n")) {
+      const etapa = linha.match(/CHECKPOINT:\s*(.+)/i)?.[1]?.trim();
+      if (etapa) try { checkpoint(t.id, etapa); } catch {}
+    }
+  }
   proc.stdout.on("data", d => {
+    if (interrompidos.has(t.id)) return;
     buf += d.toString("utf8");
     const lines = buf.split("\n");
     buf = lines.pop();
     for (const l of lines) {
       const s = l.trim();
       if (!s) continue;
-      let j; try { j = JSON.parse(s); } catch { out += s + "\n"; continue; }
+      let j; try { j = JSON.parse(s); } catch {
+        out += s + "\n";
+        registrarCheckpoints(s);
+        if (/CHECKPOINT:/i.test(s)) ev(t.id, "saida", redact(s));
+        else if (RX_LIMITE.test(s)) ev(t.id, "erro", redact(s));
+        continue;
+      }
       // Claude Code stream-json
       if (j.session_id && !sessao) { sessao = j.session_id; upd(t.id, { sessao_executor: sessao }); }
       if (j.type === "system" && j.subtype === "init") marcaRecebida("Claude Code iniciou a sessão " + (j.session_id || ""));
@@ -433,33 +532,36 @@ function start(t) {
         for (const c of j.message.content) {
           if (c.type === "tool_use") { prog(`${c.name} ${shortArgs(c.input)}`); if (c.name === "Bash") evid(t.id, "comandos", [String(c.input?.command || "").slice(0, 500)]); }
           if (c.type === "text" && c.text) {
-            for (const ln of String(c.text).split("\n")) {
-              const s = ln.trim();
-              if (s.toUpperCase().startsWith("CHECKPOINT:")) try { checkpoint(t.id, s.slice("CHECKPOINT:".length).trim()); } catch {}
-            }
+            registrarCheckpoints(c.text);
             prog(c.text.slice(0, 160));
           }
         }
       }
-      if (j.type === "result") { final = j.result || final; if (j.is_error) out += "\n[erro do executor] " + (j.result || ""); }
+      if (j.type === "result") {
+        final = j.result || final;
+        registrarCheckpoints(j.result);
+        if (j.is_error) { out += "\n[erro do executor] " + (j.result || ""); ev(t.id, "erro", redact(j.result || "erro do executor")); }
+      }
       // Codex --json
       if (j.type === "thread.started" && j.thread_id && !sessao) { sessao = j.thread_id; upd(t.id, { sessao_executor: sessao }); }
       if (j.type === "thread.started" || j.type === "turn.started") marcaRecebida("Codex iniciou " + (j.thread_id || "o turno"));
       if (j.type === "item.started" || j.type === "item.completed") marcaExecucao("Codex começou a trabalhar");
+      if (j.type === "item.started" && j.item?.type === "command_execution") prog("comando: " + String(j.item.command).slice(0, 180));
       if (j.type === "item.completed" && j.item) {
         const it = j.item;
         if (it.type === "agent_message") {
           final = it.text;
-          for (const ln of String(it.text || "").split("\n")) {
-            const s = ln.trim();
-            if (s.toUpperCase().startsWith("CHECKPOINT:")) try { checkpoint(t.id, s.slice("CHECKPOINT:".length).trim()); } catch {}
-          }
+          registrarCheckpoints(it.text);
           prog(it.text.slice(0, 160));
         }
         else if (it.type === "command_execution") { prog("comando: " + String(it.command).slice(0, 120)); evid(t.id, "comandos", [String(it.command).slice(0, 500) + (it.exit_code !== undefined ? ` (código ${it.exit_code})` : "")]); }
         else if (it.type === "file_change") prog("arquivos: " + (it.changes || []).map(c => path.basename(c.path)).join(", "));
       }
-      if (j.type === "turn.failed" || j.type === "error") out += "\n[erro do executor] " + JSON.stringify(j).slice(0, 400);
+      if (j.type === "turn.failed" || j.type === "error") {
+        const erro = redact(JSON.stringify(j).slice(0, 400));
+        out += "\n[erro do executor] " + erro;
+        ev(t.id, "erro", erro);
+      }
     }
   });
   function prog(txt) {
@@ -468,11 +570,16 @@ function start(t) {
     if (nowT - lastProg > 4000) { ev(t.id, "progresso", txt); lastProg = nowT; }
   }
   let err = "";
-  proc.stderr.on("data", d => { err += d.toString("utf8"); if (err.length > 8000) err = err.slice(-8000); });
+  proc.stderr.on("data", d => {
+    const texto = d.toString("utf8");
+    err += texto;
+    if (err.length > 8000) err = err.slice(-8000);
+    if (!interrompidos.has(t.id) && /error|erro|429|limit|quota|waiting|aguardando/i.test(texto)) ev(t.id, "erro", redact(texto));
+  });
   proc.on("close", code => {
     clearTimeout(timer);
     running.delete(t.id);
-    if (interrompidos.delete(t.id)) return; // interrupção solicitada: interromperTarefa cuida do estado
+    if (interrompidos.delete(t.id)) { setImmediate(pump); return; }
     const atual = getTask(t.id);
     if (atual?.estado === "cancelada") return;
     const texto = (final || out).trim() + (code !== 0 && err ? "\n[stderr] " + redact(err.slice(-1500)) : "");
@@ -483,6 +590,7 @@ function start(t) {
     finish(t.id, code, texto, antes, sessao);
   });
   proc.on("error", e => {
+    if (interrompidos.has(t.id)) return; // aguarda close, mantendo a exclusão entre executores
     clearTimeout(timer); running.delete(t.id);
     // executor não instalado / não encontrado: tarefa BLOQUEADA, nada foi executado
     try { setEstado(t.id, "bloqueada", { progresso: "executor indisponível", veredito: "BLOQUEADA: não consegui iniciar o executor (" + e.message + ")", finalizado: now() }, e.message); } catch {}
