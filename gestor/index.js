@@ -8,7 +8,7 @@ import * as mem from "./memory.js";
 import { indexSkills, searchSkills, skillStats, loadSkill } from "./skills.js";
 import { configureLLM, lastModel, llmConfig } from "./llm.js";
 import { gestorTurn, gestorHeadless } from "./brain.js";
-import { listTasks, getTask, taskEvents, cancelTask, followUp, createTask, recoverTasks, activeTasks, cancelAll } from "./tasks.js";
+import { listTasks, getTask, taskEvents, cancelTask, followUp, createTask, recoverTasks, activeTasks, cancelAll, listCheckpoints, interromperTarefa } from "./tasks.js";
 import { listAutomations, createAutomation, setAutomationActive, deleteAutomation, runAutomation, getAutomation, automationRuns, startScheduler, setGestorRunner } from "./automations.js";
 import { getPolicies, setPolicy, listApprovals, markApproval, emergencyActive, setEmergency, bus } from "./permissions.js";
 import { executeApproval } from "./tools.js";
@@ -92,6 +92,8 @@ export function mountGestor(app, server, { config, auth }) {
   r.post("/tarefas", wrap((req, res) => ok(res, createTask({ ...req.body, origem: quem(req) }))));
   r.post("/tarefas/:id/cancelar", wrap((req, res) => ok(res, cancelTask(req.params.id, quem(req)))));
   r.post("/tarefas/:id/instruir", wrap((req, res) => ok(res, followUp(req.params.id, String(req.body?.mensagem || ""), "CEO"))));
+  r.get("/tarefas/:id/checkpoints", wrap((req, res) => ok(res, listCheckpoints(req.params.id))));
+  r.post("/tarefas/:id/interromper", wrap((req, res) => ok(res, interromperTarefa(req.params.id, quem(req)))));
 
   // ---------- Automações ----------
   r.get("/automacoes", wrap((req, res) => ok(res, listAutomations())));

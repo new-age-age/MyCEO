@@ -116,6 +116,16 @@ CREATE TABLE IF NOT EXISTS task_events (
 );
 CREATE INDEX IF NOT EXISTS idx_tev ON task_events(task, id);
 
+CREATE TABLE IF NOT EXISTS task_checkpoints (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task TEXT NOT NULL,
+  etapa TEXT NOT NULL,
+  estado TEXT NOT NULL DEFAULT 'ok',            -- ok | interrompida | ...
+  dados TEXT DEFAULT '',
+  criado INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_chk ON task_checkpoints(task, id);
+
 CREATE TABLE IF NOT EXISTS automations (
   id TEXT PRIMARY KEY,
   nome TEXT NOT NULL,
@@ -207,7 +217,7 @@ CREATE TABLE IF NOT EXISTS skills (
 CREATE VIRTUAL TABLE IF NOT EXISTS skills_fts USING fts5(id UNINDEXED, nome, divisao, descricao, corpo, tokenize='unicode61 remove_diacritics 2');
 `);
 // migrações: evidências estruturadas das tarefas (idempotente)
-for (const [col, tipo] of [["evidencias", "TEXT DEFAULT ''"], ["ultima_atividade", "INTEGER DEFAULT 0"], ["codigo_retorno", "INTEGER"]]) {
+for (const [col, tipo] of [["evidencias", "TEXT DEFAULT ''"], ["ultima_atividade", "INTEGER DEFAULT 0"], ["codigo_retorno", "INTEGER"], ["briefing", "TEXT DEFAULT ''"]]) {
   try { db.exec(`ALTER TABLE tasks ADD COLUMN ${col} ${tipo}`); } catch {}
 }
 
