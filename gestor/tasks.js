@@ -382,8 +382,11 @@ export function recoverTasks() {
     // o processo do executor morreu com o servidor: não há confirmação do que ele fez
     upd(t.id, { estado: "interrompida", progresso: "interrompida por reinício do servidor" });
     ev(t.id, "estado", `${t.estado} → interrompida: servidor reiniciou durante a execução`);
-    if (t.tentativas < t.max_tentativas + 1) {
-      setEstado(t.id, "fila", { progresso: "retomando após reinício" }, "retomada automática" + (t.sessao_executor ? " na mesma sessão" : ""));
+    // reinício do servidor não é falha do executor: devolve a tentativa (até 5 reinícios por tarefa)
+    const reinicios = db.prepare("SELECT COUNT(*) n FROM task_events WHERE task=? AND texto LIKE '%servidor reiniciou durante%'").get(t.id).n;
+    const tentativas = reinicios <= 5 ? Math.max(0, t.tentativas - 1) : t.tentativas;
+    if (tentativas < t.max_tentativas + 1) {
+      setEstado(t.id, "fila", { progresso: "retomando após reinício", tentativas }, "retomada automática" + (t.sessao_executor ? " na mesma sessão" : ""));
     } else upd(t.id, { finalizado: now() });
   }
   setTimeout(pump, 3000);
