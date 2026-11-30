@@ -112,6 +112,15 @@ function scheduleUnload() {
   }, CFG.manterCarregadoMin * 60e3);
   unloadTimer.unref?.();
 }
+// Função de TESTE: encerra o worker de reconhecimento como se ele tivesse caído.
+export async function _testeMatarAsr() {
+  const w = asrWorker;
+  if (!w) return { morto: false };
+  await w.terminate();
+  // o handler de exit limpa o estado; garante caso o worker já estivesse pronto
+  if (asrWorker === w) { asrWorker = null; asrReady = null; asrReject = null; asrPronto = false; }
+  return { morto: true };
+}
 export function voiceEngineState() { return { asr: !!asrWorker, tts: !!tts, sessao: !!activeSession }; }
 
 // ---------- Texto → fala ----------
@@ -129,7 +138,21 @@ async function synth(texto) {
   const a = await tts.generateAsync({ text: texto, sid: 0, speed: CFG.velocidade });
   const s = a.samples, out = new Int16Array(s.length);
   for (let i = 0; i < s.length; i++) { const v = Math.max(-1, Math.min(1, s[i])); out[i] = v < 0 ? v * 32768 : v * 32767; }
+  limparBordas(out, a.sampleRate);
   return { pcm: out, sampleRate: a.sampleRate };
+}
+// O Piper deixa um chiado baixo (~-45 dBFS) no silêncio antes/depois da frase.
+// Zera esse trecho e faz uma rampa de 10 ms até o início/fim do som (sem cortar a voz).
+function limparBordas(pcm, sr) {
+  const lim = 32768 * Math.pow(10, -40 / 20), rampa = Math.max(1, Math.round(sr * 0.01));
+  let ini = 0; while (ini < pcm.length && Math.abs(pcm[ini]) < lim) ini++;
+  let fim = pcm.length; while (fim > ini && Math.abs(pcm[fim - 1]) < lim) fim--;
+  if (ini >= fim) { pcm.fill(0); return; }
+  const a0 = Math.max(0, ini - rampa), b0 = Math.min(pcm.length, fim + rampa);
+  for (let i = 0; i < a0; i++) pcm[i] = 0;
+  for (let i = a0; i < ini; i++) pcm[i] = Math.round(pcm[i] * (i - a0) / rampa);
+  for (let i = fim; i < b0; i++) pcm[i] = Math.round(pcm[i] * (b0 - i) / rampa);
+  for (let i = b0; i < pcm.length; i++) pcm[i] = 0;
 }
 
 // Divide o texto em frases para falar enquanto o modelo ainda escreve
@@ -190,21 +213,41 @@ class VoiceSession {
   }
 
   audio(buf) {
-    if (!asrWorker) return;
+    if (!asrWorker) {
+      // o reconhecimento caiu no meio da sessão: recarrega sem derrubar a conversa
+      if (!this.recarregando) {
+        this.recarregando = true;
+        audit("sistema", "voz_asr_recarregar", "worker de reconhecimento ausente durante a sessão");
+        prepararComLimite()
+          .then(() => { asrWorker?.postMessage({ type: "reset" }); asrWorker?.postMessage({ type: "cfg", cfg: { gestorFalando: this.tocando } }); })
+          .catch(e => this.send({ type: "error", error: "Falha ao recarregar o reconhecimento: " + e.message }))
+          .finally(() => { this.recarregando = false; });
+      }
+      return;
+    }
     // copia o ArrayBuffer (transferível para a thread)
     const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
-    asrWorker.postMessage({ type: "audio", pcm: ab }, [ab]);
+    asrWorker.postMessage({ type: "audio", pcm: ab, t: Date.now() }, [ab]);
   }
 
   ocupado() { return !!this.turnCtl || this.tocando; }
+  // avisa a thread de ASR se o Gestor está falando (portão de eco com limiar maior)
+  setTocando(v) {
+    v = !!v;
+    if (this.tocando === v) return;
+    this.tocando = v;
+    try { asrWorker?.postMessage({ type: "cfg", cfg: { gestorFalando: v } }); } catch {}
+  }
 
   handleAsr(m) {
     if (m.type === "speech_start") {
       this.ultimaAtividade = Date.now();
       this.metr.inicioFala = Date.now();
+      try { asrWorker?.postMessage({ type: "cfg", cfg: { ocupado: this.ocupado() } }); } catch {} // liga os parciais de interrupção
       if (this.ocupado()) { this.ducked = true; this.send({ type: "duck" }); clearTimeout(this.duckTimer); this.duckTimer = setTimeout(() => this.unduck(), 1800); }
       else this.setState("ouvindo", "fala");
     } else if (m.type === "partial") {
+      if (process.env.GESTOR_LOG_LLM) console.log(`[asr] parcial marco=${m.marco} decode=${m.dms} ms ocupado=${this.ocupado()} t=${Date.now() - (this.metr.inicioFala || Date.now())} ms "${m.text}"`);
       this.ultimaAtividade = Date.now();
       if (this.ocupado()) {
         if (pareceEco(m.text, this.falandoTexto)) return;
@@ -220,6 +263,7 @@ class VoiceSession {
         this.interromper("fala da CEO");
       }
       this.metr = { fimFala: Date.now(), asrMs: m.procMs, falaMs: Math.round(m.falaMs) };
+      if (process.env.GESTOR_LOG_LLM) console.log(`[asr] final proc=${m.procMs} ms fila=${m.atrasoMs} ms fala=${Math.round(m.falaMs)} ms "${m.text}"`);
       this.turno(m.text);
     } else if (m.type === "error") this.send({ type: "error", error: m.error });
   }
@@ -228,7 +272,7 @@ class VoiceSession {
   interromper(motivo) {
     this.epoch++;
     try { this.turnCtl?.abort(); } catch {}
-    this.turnCtl = null; this.tocando = false; this.ducked = false;
+    this.turnCtl = null; this.setTocando(false); this.ducked = false;
     this.ttsChain = Promise.resolve();
     this.send({ type: "stop_audio", epoch: this.epoch, motivo });
     this.setState("ouvindo");
@@ -247,7 +291,7 @@ class VoiceSession {
           this.send({ type: "metrics", ...this.metr, ttsMs: 0 });
         }
         this.falandoTexto = (this.falandoTexto + " " + t).slice(-600);
-        this.tocando = true;
+        this.setTocando(true);
         if (this.state !== "falando") this.setState("falando");
         this.send({ type: "say", epoch, text: t });
         return;
@@ -259,7 +303,7 @@ class VoiceSession {
         this.send({ type: "metrics", ...this.metr, ttsMs: Date.now() - t0 });
       }
       this.falandoTexto = (this.falandoTexto + " " + t).slice(-600);
-      this.tocando = true;
+      this.setTocando(true);
       if (this.state !== "falando") this.setState("falando");
       const head = Buffer.alloc(8);
       head.writeUInt32LE(epoch, 0); head.writeUInt32LE(sampleRate, 4);
@@ -317,7 +361,7 @@ class VoiceSession {
   playbackEnded(epoch) {
     if (epoch !== this.epoch) return;
     if (this.turnCtl) return;
-    this.tocando = false; this.falandoTexto = "";
+    this.setTocando(false); this.falandoTexto = "";
     this.ultimaAtividade = Date.now();
     this.setState("ouvindo");
   }
@@ -370,6 +414,8 @@ export function attachVoice(server, { authenticate }) {
         else if (m.type === "interrupt") s.interromper("botão");
         else if (m.type === "text" && m.text) { if (s.ocupado()) s.interromper("texto"); s.turno(String(m.text).slice(0, 4000), { canal: "voz" }); }
         else if (m.type === "ping") s.send({ type: "pong", t: m.t });
+        // somente na instância de TESTE (GESTOR_VOZ_TESTE=1): derruba o worker ASR para provar a recuperação
+        else if (m.type === "_teste_matar_asr" && process.env.GESTOR_VOZ_TESTE === "1") _testeMatarAsr().then(r => s.send({ type: "_teste_asr_morto", ...r }));
       });
       ws.on("close", () => s.close("desconectou"));
       ws.on("error", () => s.close("erro"));

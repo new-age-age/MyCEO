@@ -1,0 +1,173 @@
+{
+  "quando": "2026-11-30T21:06:36.660Z",
+  "duracaoS": 187,
+  "todosPassaram": true,
+  "itens": [
+    {
+      "item": "(a) reconhecimento ≥ 80% das palavras-chave em cada frase",
+      "ok": true,
+      "extra": "100%, 100%, 100%, 100%, 100%"
+    },
+    {
+      "item": "(c) ruído: pico ≤ -1 dBFS, 0 saturadas, silêncio ≤ -50 dBFS",
+      "ok": true,
+      "extra": "pico -4.7 dBFS, saturadas 0, silêncio -51.4 dBFS em 10 trechos"
+    },
+    {
+      "item": "(g) eco fraco do alto-falante é ignorado enquanto o Gestor fala",
+      "ok": true,
+      "extra": "eco com pico -39.5 dBFS; disparou=false"
+    },
+    {
+      "item": "(d) barge-in para o áudio em ≤ 700 ms sem vazar áudio da resposta interrompida",
+      "ok": true,
+      "extra": "stop_audio em 669 ms; volume reduzido em 158 ms; áudio velho depois=0"
+    },
+    {
+      "item": "(e) 15 turnos sem erro, latência final ≤ 1,5x a inicial, memória +≤ 150 MB",
+      "ok": true,
+      "extra": "erros 0; mediana início 990 ms → fim 980 ms; memória 1033 → 1032 MB"
+    },
+    {
+      "item": "(f) recuperação: ASR derrubado → mesma sessão e sessão seguinte funcionam",
+      "ok": true,
+      "extra": "mesma sessão: \"Bom dia, tudo certo com o projeto de hoje.\"; seguinte: \"O relatório de vendas já está pronto.\""
+    },
+    {
+      "item": "(g) cliente pede echoCancellation, noiseSuppression e autoGainControl e baixa o volume no barge-in",
+      "ok": true,
+      "extra": ""
+    },
+    {
+      "item": "(b) latência fim-da-fala → 1º áudio (modelo gratuito real): mediana ≤ 3,5 s",
+      "ok": true,
+      "extra": "mediana 3057 ms; turnos 4414, 2514, 3057 ms"
+    }
+  ],
+  "medidas": {
+    "preparoVozMs": 8651,
+    "reconhecimento": [
+      {
+        "frase": "Bom dia, tudo certo com o projeto de hoje?",
+        "transcrito": "Bom dia, tudo certo com o projeto de hoje.",
+        "acerto": 1
+      },
+      {
+        "frase": "Qual é a próxima reunião da equipe?",
+        "transcrito": "Qual é a próxima reunião da equipe?",
+        "acerto": 1
+      },
+      {
+        "frase": "O relatório de vendas já está pronto?",
+        "transcrito": "O relatório de vendas já está pronto.",
+        "acerto": 1
+      },
+      {
+        "frase": "Lembre de ligar para o fornecedor amanhã.",
+        "transcrito": "Lembre de ligar para o fornecedor amanhã.",
+        "acerto": 1
+      },
+      {
+        "frase": "Quantas tarefas estão abertas agora?",
+        "transcrito": "Quantas tarefas estão abertas agora?",
+        "acerto": 1
+      }
+    ],
+    "ruido": {
+      "trechos": 10,
+      "picoDb": -4.7,
+      "clip": 0,
+      "rmsSilencio": -51.4
+    },
+    "eco": {
+      "picoEcoDbfs": -39.5,
+      "disparouFala": false
+    },
+    "parciaisBargeIn": [
+      "[asr] parcial marco=2 decode=250 ms ocupado=true t=511 ms \"Espera.\""
+    ],
+    "bargeIn": {
+      "stopAudioMs": 669,
+      "duckMs": 158,
+      "audioVelhoDepoisDoStop": 0,
+      "turnoDepois": "respondido"
+    },
+    "conversaLonga": {
+      "turnos": 15,
+      "erros": 0,
+      "latenciasMs": [
+        1332,
+        862,
+        990,
+        1043,
+        1606,
+        1345,
+        886,
+        827,
+        872,
+        1285,
+        1267,
+        812,
+        809,
+        980,
+        1387
+      ],
+      "medianaInicioMs": 990,
+      "medianaFimMs": 980,
+      "primeiroMs": 1332,
+      "ultimoMs": 1387,
+      "memoriaInicioMB": 1033,
+      "memoriaFimMB": 1032,
+      "crescimentoMB": -1,
+      "medianaPipelineMs": 990
+    },
+    "recuperacao": {
+      "workerDerrubado": true,
+      "mesmaSessao": "Bom dia, tudo certo com o projeto de hoje.",
+      "sessaoSeguinte": "O relatório de vendas já está pronto."
+    },
+    "latenciaReal": {
+      "turnos": [
+        {
+          "frase": "Bom dia, tudo certo com o projeto de hoje?",
+          "latMs": 4414,
+          "servidorPrimeiroAudioMs": 3208,
+          "primeiroTextoMs": 2856,
+          "asrMs": 425,
+          "resposta": "Bom dia, Juliana. Tudo em ordem por aqui, mas estou em modo de emergência com as ferramentas bloqueadas — preciso que vo"
+        },
+        {
+          "frase": "Qual é a próxima reunião da equipe?",
+          "latMs": 2514,
+          "servidorPrimeiroAudioMs": 1841,
+          "primeiroTextoMs": 1724,
+          "asrMs": 401,
+          "resposta": "Sem dado, Juliana. As ferramentas estão bloqueadas no modo de emergência, então não consigo consultar a agenda da equipe"
+        },
+        {
+          "frase": "Lembre de ligar para o fornecedor amanhã.",
+          "latMs": 3057,
+          "servidorPrimeiroAudioMs": 2339,
+          "primeiroTextoMs": 1886,
+          "asrMs": 429,
+          "resposta": "Anotado, vou agendar o lembrete para ligar ao fornecedor amanhã assim que o modo de emergência for encerrado. Preciso qu"
+        }
+      ],
+      "medianaMs": 3057,
+      "metaMs": 3500,
+      "llm": [
+        "[llm] voz falhou gemini/gemini-3.5-flash em 1805 ms: modelo gemini/gemini-3.5-flash respondeu 429: {\"error\":{\"message\":\"All credentia",
+        "[llm] voz venceu nvidia/z-ai/glm-5.3-flash 1º sinal 2496 ms (text)",
+        "[llm] voz falhou gemini/gemini-3.5-flash em 1242 ms: modelo gemini/gemini-3.5-flash respondeu 429: {\"error\":{\"message\":\"All credentia",
+        "[llm] voz venceu nvidia/minimaxai/minimax-m3.1-flash 1º sinal 1625 ms (text)",
+        "[llm] voz falhou gemini/gemini-3.5-flash em 1334 ms: modelo gemini/gemini-3.5-flash respondeu 429: {\"error\":{\"message\":\"All credentia",
+        "[llm] voz venceu gemini/gemini-3.1-flash-lite 1º sinal 1668 ms (text)"
+      ],
+      "asr": [
+        "[asr] final proc=425 ms fila=598 ms fala=2816 ms \"Bom dia, tudo certo com o projeto de hoje.\"",
+        "[asr] final proc=401 ms fila=51 ms fala=2512 ms \"Qual é a próxima reunião da equipe?\"",
+        "[asr] final proc=429 ms fila=117 ms fala=2608 ms \"Lembre de ligar para o fornecedor amanhã.\""
+      ]
+    }
+  }
+}

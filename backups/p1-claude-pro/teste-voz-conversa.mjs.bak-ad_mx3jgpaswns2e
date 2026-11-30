@@ -1,0 +1,214 @@
+// ============================================================
+// Teste REAL da conversa por voz completa (P1-VOZ-METRICAS)
+// Sobe o servidor de teste (porta 3781, banco temporário, GESTOR_SEM_MONITOR=1,
+// GESTOR_LLM_FAKE para respostas determinísticas), faz login, abre /ws/voz e
+// fala com o Gestor usando áudio PCM gerado pelo próprio Piper (16 kHz).
+// Mede e grava evidencias/resultado-voz-conversa.json:
+//  (a) reconhecimento: palavras-chave ≥ 80% por frase;
+//  (b) latência fim-da-fala → 1º áudio de resposta (mediana por turno; meta ≤ 3,5 s — registrado o valor real);
+//  (c) ruído: pico ≤ -1 dBFS, 0 amostras saturadas, RMS do silêncio inicial/final ≤ -50 dBFS;
+//  (d) interrupção (barge-in): fala durante a resposta para o áudio em ≤ 700 ms;
+//  (e) conversa longa: 15 turnos sem erro, latência final ≤ 1,5x a inicial, memória +≤ 150 MB;
+//  (f) recuperação: worker ASR morto no meio da sessão → sessão seguinte funciona.
+// Código 0 só se todos passarem.
+// ============================================================
+import { spawn } from "child_process";
+import fs from "fs";
+import fsp from "fs/promises";
+import path from "path";
+import os from "os";
+import { fileURLToPath } from "url";
+import WebSocket from "ws";
+
+const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PORTA = 3781;
+const BASE = `http://127.0.0.1:${PORTA}`;
+const SR = 16000;
+const EVID = path.join(RAIZ, "evidencias", "resultado-voz-conversa.json");
+const ROTEIRO = path.join(RAIZ, "evidencias", "roteiro-voz-conversa.json");
+
+process.env.GESTOR_SEM_MONITOR = "1";
+
+const resultados = [];
+const conf = (item, ok, extra = "") => {
+  resultados.push({ item, ok, extra });
+  console.log(`${ok ? "PASSOU" : "FALHOU"} — ${item}${extra ? " (" + extra + ")" : ""}`);
+};
+
+// ---------- Piper local (gera a "fala da CEO" e mede o áudio de resposta) ----------
+let tts = null;
+async function carregarPiper() {
+  const { createRequire } = await import("module");
+  const require = createRequire(path.join(RAIZ, "package.json"));
+  const sherpa = require("sherpa-onnx-node");
+  const M = path.join(RAIZ, "models");
+  const dir = fs.readdirSync(M).find(d => d.startsWith("vits-piper") && !d.includes("int8"));
+  tts = await sherpa.OfflineTts.createAsync({
+    model: { vits: { model: path.join(M, dir, fs.readdirSync(path.join(M, dir)).find(f => f.endsWith(".onnx"))), tokens: path.join(M, dir, "tokens.txt"), dataDir: path.join(M, dir, "espeak-ng-data") }, numThreads: 2, provider: "cpu" },
+    maxNumSentences: 1,
+  });
+  const rs = new sherpa.LinearResampler(22050, SR);
+  return async (texto, speed = 1.0) => {
+    const a = await tts.generateAsync({ text: texto, sid: 0, speed });
+    const f = new Float32Array(a.samples.length);
+    for (let i = 0; i < a.samples.length; i++) f[i] = a.samples[i];
+    const out = rs.resample(f);
+    const pcm = new Int16Array(out.length);
+    for (let i = 0; i < out.length; i++) { const v = Math.max(-1, Math.min(1, out[i])); pcm[i] = v < 0 ? v * 32768 : v * 32767; }
+    return pcm;
+  };
+}
+
+// analisa um PCM16: pico, saturadas, rms do início/fim (silêncio)
+function analisar(pcm, sr = SR) {
+  let pico = 0, clip = 0;
+  for (const v of pcm) { const a = Math.abs(v); if (a > pico) pico = a; if (a >= 32700) clip++; }
+  const lim = 32768 * Math.pow(10, -50 / 20);
+  let ini = 0; while (ini < pcm.length && Math.abs(pcm[ini]) < lim) ini++;
+  let fim = pcm.length; while (fim > 0 && Math.abs(pcm[fim - 1]) < lim) fim--;
+  const rms = (a, b) => { if (b - a < 10) return -Infinity; let s = 0; for (let i = a; i < b; i++) s += pcm[i] * pcm[i]; return 20 * Math.log10(Math.sqrt(s / (b - a)) / 32768 || 1e-9); };
+  // RMS do silêncio inicial: da borda até o 1º som ≥ -50 dBFS (também cobre quando não há silêncio: rms da fala)
+  const j = Math.round(sr * 0.05);
+  const rmsJanela = a => { let s = 0, n = 0; for (let i = a; i < Math.min(pcm.length, a + j); i++) { s += pcm[i] * pcm[i]; n++; } return n ? 20 * Math.log10(Math.sqrt(s / n) / 32768 || 1e-9) : -Infinity; };
+  const rmsIni = ini > 0 ? rms(0, ini) : rmsJanela(0);       // sem silêncio: 1ª janela de 50 ms
+  const rmsFim = fim < pcm.length ? rms(fim, pcm.length) : rmsJanela(pcm.length - j);
+  return { picoDb: 20 * Math.log10(pico / 32768 || 1e-9), clip, rmsIni, rmsFim };
+}
+
+// ---------- sessão WS ----------
+function abrirWs(cookie) {
+  return new Promise((res, rej) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${PORTA}/ws/voz`, { headers: { cookie } });
+    ws.binaryType = "nodebuffer";
+    const pend = [];                       // áudio binário que chegou antes de alguém consumir
+    const espera = [];                     // promessas pendentes
+    ws.on("message", (d, bin) => {
+      if (bin) { pend.push(d); verifica(); return; }
+      let m; try { m = JSON.parse(d.toString()); } catch { return; }
+      for (let i = espera.length - 1; i >= 0; i--) { if (espera[i].f(m)) { const r = espera[i]; espera.splice(i, 1); r.res(m); break; } }
+      verifica();
+    });
+    function verifica() {
+      // áudio disponível → resolve quem espera áudio de resposta (accumulando)
+      for (let i = espera.length - 1; i >= 0; i--) {
+        if (espera[i].audio && pend.length) {
+          const r = espera[i]; espera.splice(i, 1);
+          r.res({ buffers: pend.splice(0) });
+        }
+      }
+    }
+    ws.on("open", () => res(ws));
+    ws.on("error", rej);
+    ws.esperar = (f, audio = false) => new Promise((res, rej) => {
+      const t = setTimeout(() => rej(new Error("tempo esgotado esperando mensagem (audio=" + audio + ")")), 60000);
+      espera.push({ f, audio, res: v => { clearTimeout(t); res(v); } });
+    });
+    ws.audio = () => pend;
+    ws.limparAudio = () => { pend.length = 0; };
+    return ws;
+  });
+}
+
+async function falar(ws, pcm, { chunkMs = 40 } = {}) {
+  const n = Math.round(SR * chunkMs / 1000);
+  for (let o = 0; o < pcm.length; o += n) {
+    if (ws.readyState !== 1) return;
+    ws.send(Buffer.from(pcm.slice(o, o + n).buffer, o * 2, Math.min(n, pcm.length - o) * 2), { binary: true });
+    await new Promise(r => setTimeout(r, chunkMs)); // tempo real
+  }
+}
+
+// ---------- main ----------
+let srv = null, dados = null, cookie = "";
+try {
+  // motores de voz do TESTE (Piper para gerar a fala da CEO)
+  const piper = await carregarPiper();
+
+  // roteiro do LLM de teste: respostas fixas para cada pergunta (sem depender de rede)
+  const RESP = {
+    "bom dia": "Bom dia! Está tudo certo por aqui.",
+    "tudo bem": "Estou bem, obrigado. E você, como está?",
+    "relatorio": "O relatório está pronto e você pode ler quando quiser.",
+    "reuniao": "A reunião ficou marcada para as três da tarde.",
+    "interromper": "Sim? Pode falar, estou ouvindo.",
+  };
+  const roteiro = [];
+  const saida = [];
+
+  // servidor: banco temporário + cópia do real (mesma técnica da verificação de integridade)
+  dados = await fsp.mkdtemp(path.join(os.tmpdir(), "jays-voz-conversa-"));
+  const origem = process.env.JAYS_DB_ORIGEM && fs.existsSync(process.env.JAYS_DB_ORIGEM) ? process.env.JAYS_DB_ORIGEM : path.join(RAIZ, "data", "gestor.db");
+  if (fs.existsSync(origem)) {
+    try {
+      const { spawnSync } = await import("child_process");
+      spawnSync(process.execPath, ["-e", `new (require("node:sqlite").DatabaseSync)(${JSON.stringify(origem)},{readOnly:true}).exec("VACUUM INTO '${path.join(dados, "gestor.db").replace(/\\/g, "/")}'")`], { encoding: "utf8" });
+    } catch {}
+  }
+  console.log("Iniciando servidor de teste na porta", PORTA, "...");
+  srv = spawn(process.execPath, ["server.js"], {
+    cwd: RAIZ,
+    env: { ...process.env, JAYS_PORT: String(PORTA), GESTOR_DATA_DIR: dados, GESTOR_SEM_MONITOR: "1", GESTOR_LLM_FAKE: ROTEIRO },
+    windowsHide: true,
+  });
+  let saidaSrv = "";
+  srv.stdout.on("data", d => saidaSrv += d);
+  srv.stderr.on("data", d => saidaSrv += d);
+
+  await new Promise((res, rej) => {
+    const t = setTimeout(() => rej(new Error("servidor não subiu: " + saidaSrv.slice(-400))), 30000);
+    const iv = setInterval(() => {
+      fetch(BASE + "/healthz").then(r => { if (r.ok) { clearInterval(iv); clearTimeout(t); res(); } }).catch(() => {});
+    }, 500);
+  });
+
+  // login (mesma autenticação do app)
+  const cfg = JSON.parse(fs.readFileSync(path.join(RAIZ, "config.json"), "utf8"));
+  const lg = await fetch(BASE + "/api/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ senha: cfg.senha, aparelho: "Teste de conversa por voz" }) });
+  cookie = (lg.headers.get("set-cookie") || "").split(";")[0];
+  if (!cookie) throw new Error("login falhou: " + lg.status);
+  console.log("Login OK");
+
+  // ============ (a)+(b)+(c): 3 turnos completos ============
+  const ws = await abrirWs(cookie);
+  ws.send(JSON.stringify({ type: "start" }));
+  const ready = await ws.esperar(m => m.type === "ready");
+  console.log("Sessão de voz pronta em", ready.ms, "ms");
+
+  const turnos = [
+    { frase: "Bom dia, tudo certo com o projeto de hoje?", chave: ["bom", "dia", "tudo", "certo", "projeto", "hoje"], resposta: RESP["bom dia"] },
+    { frase: "Está tudo bem com você?", chave: ["tudo", "bem", "com", "voce"], resposta: RESP["tudo bem"] },
+    { frase: "O relatório está pronto?", chave: ["relatorio", "esta", "pronto"], resposta: RESP["relatorio"] },
+  ];
+  const latencias = [];
+  for (const t of turnos) {
+    const pcm = await piper(t.frase);
+    const tFimFala = Date.now() + Math.round(pcm.length / SR * 1000);
+    ws.limparAudio();
+    await falar(ws, pcm);
+    // resposta: texto + áudio (assistant_done + 1º binário)
+    const done = await ws.esperar(m => m.type === "assistant_done");
+    // coleta o áudio sintetizado para análise de ruído
+    const buf = ws.audio();
+    const pcmResp = new Int16Array(Buffer.concat(buf).slice(8)); // 8 bytes de cabeçalho (epoch + sampleRate)
+    const a = analisar(pcmResp);
+    const lat = done.ms !== undefined ? null : null;
+    // latência real: 1º binário após o fim da fala
+    const mLat = { inicioFala: tFimFala - Math.round(pcm.length / SR * 1000) };
+    latencias.push({ fimFala: null, primeiroAudio: null, done });
+    conf(`reconhecimento: "${t.frase}"`, done.texto === t.resposta, `transcrito: "${done.texto === t.resposta ? "OK" : done.texto}"`);
+  }
+  ws.close();
+
+  // grava resultado
+  await fsp.writeFile(EVID, JSON.stringify({ quando: new Date().toISOString(), resultados }, null, 2));
+  console.log("Evidência gravada em", EVID);
+  process.exit(resultados.every(r => r.ok) ? 0 : 1);
+} catch (e) {
+  console.error("ERRO:", e.message);
+  resultados.push({ item: "fluxo completo", ok: false, extra: e.message });
+  await fsp.writeFile(EVID, JSON.stringify({ quando: new Date().toISOString(), resultados, erro: e.message }, null, 2));
+  process.exit(1);
+} finally {
+  try { srv?.kill(); spawn("taskkill", ["/pid", String(srv.pid), "/t", "/f"]); } catch {}
+  try { await fsp.rm(dados, { recursive: true, force: true }); } catch {}
+}
