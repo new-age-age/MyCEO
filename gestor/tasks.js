@@ -26,6 +26,7 @@ const RAM_MIN_MB = 700;         // não inicia executor pesado com menos RAM liv
 const TIMEOUT_MIN = { claude: 45, claude_gratis: 45, codex: 45, powershell: 30 };
 const running = new Map();      // taskId -> { proc, executor }
 const pendingPrompt = new Map(); // taskId -> próxima mensagem para a sessão do executor (correção/nova instrução)
+const interrompidos = new Set(); // taskId -> interrupção solicitada: o handler de close NÃO chama finish
 
 let CLAUDE_TOOLS = "Bash,Read,Edit,Write,Glob,Grep,WebFetch,WebSearch,TodoWrite";
 export function configureTasks(c = {}) { if (c.claudeTools) CLAUDE_TOOLS = c.claudeTools; }
@@ -93,17 +94,18 @@ export function activeTasks() {
   return db.prepare(`SELECT * FROM tasks WHERE estado IN (${ATIVOS.map(() => "?").join(",")}) ORDER BY criado`).all(...ATIVOS);
 }
 
-export function createTask({ executor, titulo, objetivo, diretorio = "", projeto = "", criterio = "", verificacao = "", origem = "gestor", max_tentativas = 2 }) {
+export function createTask({ executor, titulo, objetivo, diretorio = "", projeto = "", criterio = "", verificacao = "", origem = "gestor", max_tentativas = 2, arquivos = "", restricoes = "", instrucoes = "", testes = "", resultado_esperado = "" }) {
   if (!["claude", "claude_gratis", "codex", "powershell"].includes(executor)) throw new Error("executor inválido (use claude, claude_gratis, codex ou powershell)");
   if (!objetivo) throw new Error("objetivo obrigatório");
   const dir = diretorio ? resolvePath(diretorio) : "";
   if (dir && !fs.existsSync(dir)) throw new Error("diretório não existe: " + dir);
+  const briefing = JSON.stringify({ arquivos, restricoes, instrucoes, testes, resultado_esperado });
   const hash = crypto.createHash("sha1").update([executor, dir, objetivo.trim().toLowerCase()].join("|")).digest("hex");
   const dup = db.prepare(`SELECT id, estado FROM tasks WHERE hash=? AND estado IN (${ATIVOS.map(() => "?").join(",")})`).get(hash, ...ATIVOS);
   if (dup) return { ...getTask(dup.id), duplicada: true };
   const id = uid("t_");
-  db.prepare(`INSERT INTO tasks(id,executor,titulo,objetivo,diretorio,projeto,criterio,verificacao,hash,origem,max_tentativas,criado,atualizado)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, executor, (titulo || objetivo).slice(0, 120), objetivo, dir, projeto, criterio, verificacao, hash, origem, max_tentativas, now(), now());
+  db.prepare(`INSERT INTO tasks(id,executor,titulo,objetivo,diretorio,projeto,criterio,verificacao,hash,origem,max_tentativas,briefing,criado,atualizado)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, executor, (titulo || objetivo).slice(0, 120), objetivo, dir, projeto, criterio, verificacao, hash, origem, max_tentativas, briefing, now(), now());
   ev(id, "criada", `${executor}: ${titulo || objetivo.slice(0, 100)}`);
   audit(origem, "tarefa_criada", `${id} ${executor} ${objetivo.slice(0, 200)}`);
   setImmediate(pump);
@@ -122,6 +124,50 @@ export function cancelTask(id, quem = "usuario") {
 }
 export function cancelAll(quem = "emergencia") {
   for (const t of activeTasks()) try { cancelTask(t.id, quem); } catch {}
+}
+
+// ---------- Checkpoints (etapas concluídas, para retomada sem repetir trabalho) ----------
+export function checkpoint(id, etapa, estado = "ok", dados = "") {
+  if (!getTask(id)) throw new Error("tarefa não encontrada");
+  const et = String(etapa).trim().slice(0, 400);
+  if (!et) return null;
+  // não duplica a mesma etapa na mesma tarefa
+  const dup = db.prepare("SELECT id FROM task_checkpoints WHERE task=? AND etapa=?").get(id, et);
+  if (dup) return { ...db.prepare("SELECT * FROM task_checkpoints WHERE id=?").get(dup.id), duplicado: true };
+  const r = db.prepare("INSERT INTO task_checkpoints(task,etapa,estado,dados,criado) VALUES(?,?,?,?,?)").run(id, et, String(estado).slice(0, 40), String(dados).slice(0, 4000), now());
+  ev(id, "checkpoint", et + (estado !== "ok" ? " [" + estado + "]" : ""));
+  return db.prepare("SELECT * FROM task_checkpoints WHERE id=?").get(r.lastInsertRowid);
+}
+export function listCheckpoints(id) {
+  return db.prepare("SELECT * FROM task_checkpoints WHERE task=? ORDER BY id").all(id);
+}
+
+// Interrompe a execução em andamento e devolve a tarefa à fila para retomar do último checkpoint
+export function interromperTarefa(id, quem = "supervisor") {
+  const t = getTask(id);
+  if (!t) throw new Error("tarefa não encontrada");
+  if (["enviada", "recebida", "executando"].includes(t.estado)) {
+    interrompidos.add(id);
+    const r = running.get(id);
+    if (r?.proc?.pid) killTree(r.proc.pid);
+    running.delete(id);
+    checkpoint(id, "interrompida por " + quem, "interrompida");
+    try {
+      const reinterrompida = getTask(id);
+      if (reinterrompida.tentativas < reinterrompida.max_tentativas + 1) {
+        setEstado(id, "interrompida", { progresso: "interrompida por " + quem }, "interrompida por " + quem);
+        setEstado(id, "fila", { progresso: "retomando do último checkpoint" }, "retomada após interrupção");
+      } else {
+        setEstado(id, "interrompida", { progresso: "interrompida por " + quem, finalizado: now() }, "interrompida por " + quem + " (sem novas tentativas)");
+      }
+    } catch (e) { ev(id, "erro", "interromperTarefa: " + e.message); }
+    ev(id, "interrompida", "interrompida por " + quem + "; retomará do último checkpoint");
+    audit(quem, "tarefa_interrompida", id);
+  } else if (["verificando"].includes(t.estado)) {
+    throw new Error(`tarefa em validação (${t.estado}); aguarde`);
+  }
+  setImmediate(pump);
+  return getTask(id);
 }
 
 // Mensagem extra para uma tarefa (continua a mesma sessão do executor)
@@ -210,11 +256,26 @@ function diffSnap(a, b, dir) {
 }
 
 // ---------- Execução ----------
-function buildPrompt(t) {
+export function buildPrompt(t) {
+  let b = {};
+  try { b = JSON.parse(t.briefing || "{}"); } catch {}
+  const sec = (rotulo, v) => {
+    if (!v) return "";
+    const itens = Array.isArray(v) ? v : [v];
+    return `${rotulo}:\n${itens.map(x => "- " + String(x).trim()).filter(s => s.length > 1).join("\n")}`;
+  };
+  const chk = listCheckpoints(t.id);
   return [
     `Você está executando uma tarefa delegada pelo Gestor da Jay's Co., Ltd. Responda em português.`,
     `OBJETIVO:\n${t.objetivo}`,
     t.criterio ? `CRITÉRIO DE ACEITAÇÃO:\n${t.criterio}` : "",
+    sec("ARQUIVOS", b.arquivos),
+    sec("RESTRIÇÕES", b.restricoes),
+    sec("INSTRUÇÕES", b.instrucoes),
+    sec("TESTES OBRIGATÓRIOS", b.testes),
+    sec("RESULTADO ESPERADO", b.resultado_esperado),
+    `PROGRESSO: a cada etapa concluída, escreva no texto da resposta uma linha com exatamente o formato 'CHECKPOINT: <etapa concluída>'.`,
+    chk.length ? `CHECKPOINTS JÁ CONCLUÍDOS (não repita):\n${chk.map(c => "- " + c.etapa).join("\n")}` : "",
     `REGRAS: faça backup antes de alterar arquivo existente importante; não reconstrua do zero o que já funciona; não use serviços pagos;` +
     ` não exclua dados sem necessidade; teste o que fizer. Não declare concluído sem evidência.`,
     `AO FINAL, responda com: (1) o que foi feito, (2) arquivos alterados, (3) como testou e o resultado real, (4) pendências.`,
@@ -259,6 +320,7 @@ function start(t) {
     evid(t.id, "comandos", [t.objetivo.slice(0, 2000)]);
     runPS(t.objetivo, { cwd, timeoutMs: TIMEOUT_MIN.powershell * 60e3, maxOut: 30000 }).then(r => {
       running.delete(t.id);
+      if (interrompidos.delete(t.id)) return; // interrupção solicitada: interromperTarefa cuida do estado
       upd(t.id, { codigo_retorno: r.codigo ?? (r.ok ? 0 : 1) });
       finish(t.id, r.ok ? 0 : 1, (r.saida + (r.erro ? "\n[erro] " + r.erro : "")).trim(), antes, null);
     });
@@ -292,7 +354,13 @@ function start(t) {
         marcaExecucao("Claude Code começou a responder");
         for (const c of j.message.content) {
           if (c.type === "tool_use") { prog(`${c.name} ${shortArgs(c.input)}`); if (c.name === "Bash") evid(t.id, "comandos", [String(c.input?.command || "").slice(0, 500)]); }
-          if (c.type === "text" && c.text) prog(c.text.slice(0, 160));
+          if (c.type === "text" && c.text) {
+            for (const ln of String(c.text).split("\n")) {
+              const s = ln.trim();
+              if (s.toUpperCase().startsWith("CHECKPOINT:")) try { checkpoint(t.id, s.slice("CHECKPOINT:".length).trim()); } catch {}
+            }
+            prog(c.text.slice(0, 160));
+          }
         }
       }
       if (j.type === "result") { final = j.result || final; if (j.is_error) out += "\n[erro do executor] " + (j.result || ""); }
@@ -302,7 +370,14 @@ function start(t) {
       if (j.type === "item.started" || j.type === "item.completed") marcaExecucao("Codex começou a trabalhar");
       if (j.type === "item.completed" && j.item) {
         const it = j.item;
-        if (it.type === "agent_message") { final = it.text; prog(it.text.slice(0, 160)); }
+        if (it.type === "agent_message") {
+          final = it.text;
+          for (const ln of String(it.text || "").split("\n")) {
+            const s = ln.trim();
+            if (s.toUpperCase().startsWith("CHECKPOINT:")) try { checkpoint(t.id, s.slice("CHECKPOINT:".length).trim()); } catch {}
+          }
+          prog(it.text.slice(0, 160));
+        }
         else if (it.type === "command_execution") { prog("comando: " + String(it.command).slice(0, 120)); evid(t.id, "comandos", [String(it.command).slice(0, 500) + (it.exit_code !== undefined ? ` (código ${it.exit_code})` : "")]); }
         else if (it.type === "file_change") prog("arquivos: " + (it.changes || []).map(c => path.basename(c.path)).join(", "));
       }
@@ -319,6 +394,7 @@ function start(t) {
   proc.on("close", code => {
     clearTimeout(timer);
     running.delete(t.id);
+    if (interrompidos.delete(t.id)) return; // interrupção solicitada: interromperTarefa cuida do estado
     const atual = getTask(t.id);
     if (atual?.estado === "cancelada") return;
     const texto = (final || out).trim() + (code !== 0 && err ? "\n[stderr] " + redact(err.slice(-1500)) : "");
