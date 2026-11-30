@@ -8,10 +8,29 @@
 // ============================================================
 import { db, now, ftsQuery, uid } from "./db.js";
 
+// ---------- Categorias ----------
+// O que o sistema sabe classificar e recuperar. Nenhuma memória fora desta
+// lista é gravada (a categoria chega sempre normalizada).
+export const CATEGORIAS = [
+  "fato", "preferencia", "instrucao", "decisao", "projeto",
+  "problema", "solucao", "erro_solucao", "objetivo", "autorizacao",
+];
+//_memória_: decisão + solução de erro (o par que vira aprendizado permanente)
+const CATEGORIAS_DECISAO = ["decisao", "erro_solucao"];
+
+export function normalizarCategoria(c) {
+  let s = String(c || "").trim().toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+  s = s.replace(/[^a-z_]/g, "_").replace(/^_+|_+$/g, "");
+  if (CATEGORIAS.includes(s)) return s;
+  const alias = { solucao_erro: "erro_solucao", erro: "problema", fact: "fato", preference: "preferencia", instruction: "instrucao", decision: "decisao", project: "projeto", objetivo_memoria: "objetivo" };
+  return alias[s] || "fato";
+}
+
 // ---------- Fatos ----------
 export function addMemory({ texto, categoria = "fato", projeto = "", importancia = 2, fixa = 0, confianca = "usuario", origem = "" }) {
   texto = String(texto || "").trim();
   if (!texto) throw new Error("texto vazio");
+  categoria = normalizarCategoria(categoria);
   // dedupe simples: mesmo texto normalizado → atualiza
   const norm = texto.toLowerCase().replace(/\s+/g, " ");
   const dup = db.prepare("SELECT id FROM memories WHERE lower(texto)=?").get(norm);
@@ -24,6 +43,95 @@ export function addMemory({ texto, categoria = "fato", projeto = "", importancia
   const r = db.prepare(`INSERT INTO memories(texto,categoria,projeto,importancia,fixa,confianca,origem,criado,atualizado)
     VALUES(?,?,?,?,?,?,?,?,?)`).run(texto, categoria, projeto || "", importancia, fixa ? 1 : 0, confianca, origem, now(), now());
   return { id: Number(r.lastInsertRowid) };
+}
+
+// ---------- API de alto nível (categorias garantidas) ----------
+// Preferência da CEO: entra na memória como 'preferencia' e volta em toda
+// consulta sobre o assunto (importancia alta + busca textual).
+export function registrarPreferencia({ texto, projeto = "", origem = "", importancia = 3, fixa = 0 }) {
+  return addMemory({ texto: String(texto || "").trim(), categoria: "preferencia", projeto, importancia, fixa, confianca: "usuario", origem });
+}
+// Decisão: fica no grupo de decisões recentes, sempre presente no contexto.
+export function registrarDecisao({ texto, projeto = "", origem = "", importancia = 3, fixa = 0, confianca = "usuario" }) {
+  return addMemory({ texto: String(texto || "").trim(), categoria: "decisao", projeto, importancia, fixa, confianca, origem });
+}
+// Erro + solução (aprendizado permanente): só entra com a solução à mão.
+export function registrarErroSolucao({ erro, solucao, projeto = "", tarefa = "", origem = "", importancia = 3 }) {
+  const e = String(erro || "").trim(), s = String(solucao || "").trim();
+  if (!e || !s) throw new Error("erro e solução são obrigatórios");
+  const texto = `Erro: ${e} — Solução: ${s}${tarefa ? ` (tarefa ${tarefa})` : ""}`;
+  return addMemory({ texto, categoria: "erro_solucao", projeto, importancia, fixa: 0, confianca: "revisada", origem });
+}
+// Fato durável ligado a um projeto.
+export function registrarProjeto({ texto, projeto = "", origem = "", importancia = 2 }) {
+  return addMemory({ texto: String(texto || "").trim(), categoria: "projeto", projeto, importancia, fixa: 0, confianca: "usuario", origem });
+}
+
+// ---------- Detecção automática de diretivas da CEO ----------
+// "sempre"/"nunca" → instrução permanente (entra SEMPRE no contexto)
+// "prefiro"/"não quero" → preferência (entra por relevância e por importância)
+const RX_DIRETIVA = /(?:\b(sempre|nunca|nunca\s+mais|n[ãa]o\s+(?:quero|prefiro|fa[çc]o|gosto)|prefiro|preferimos|gosto\s+(?:mais|mais\s+de)|de\s+agora\s+em\s+diante)\b)/i;
+const RX_PREFERENCIA = /(?:\b(prefiro|preferimos|gosto\s+(?:mais|mais\s+de)|n[ãa]o\s+(?:quero|prefiro|gosto)|de\s+agora\s+em\s+diante)\b)/i;
+
+export function detectarDiretivas(texto) {
+  const t = String(texto || "");
+  if (!t.trim() || t.includes("?")) return [];
+  const out = [];
+  for (const bruta of t.split(/[\n;]+|(?<=[.!?])\s+/)) {
+    const frase = bruta.trim();
+    if (frase.length < 12 || frase.length > 400) continue;
+    if (!RX_DIRETIVA.test(frase)) continue;
+    const ehPreferencia = RX_PREFERENCIA.test(frase) && !/\b(sempre|nunca)\b/i.test(frase);
+    out.push({
+      categoria: ehPreferencia ? "preferencia" : "instrucao",
+      texto: frase,
+      fixa: ehPreferencia ? 0 : 1,
+      importancia: ehPreferencia ? 3 : 3,
+    });
+  }
+  return out.slice(0, 3);
+}
+
+// Grava automaticamente as diretivas declaradas pela CEO (sem depender do modelo)
+// e devolve quantas foram registradas.
+export function registrarDiretivas(texto, { projeto = "", origem = "" } = {}) {
+  let n = 0;
+  for (const d of detectarDiretivas(texto)) {
+    try {
+      const prefixo = d.categoria === "preferencia" ? "Preferência declarada pela CEO: " : "Instrução permanente da CEO: ";
+      addMemory({ texto: prefixo + d.texto, categoria: d.categoria, projeto, importancia: d.importancia, fixa: d.fixa, confianca: "usuario", origem: origem || "auto:diretiva" });
+      n++;
+    } catch {}
+  }
+  return n;
+}
+
+// ---------- Detecção automática de decisões ----------
+const RX_DECISAO = /\b(decidid[oa]s?|decidimos|ficou\s+decidido|foi\s+decidido|adotad[oa]s?|adotamos|vamos\s+(?:usar|adotar|seguir)|optei\s+por|escolhemos|passamos\s+a\s+usar|mudamos\s+para|o\s+gestor\s+vai\s+usar)\b/i;
+
+export function detectarDecisoes(texto) {
+  const t = String(texto || "");
+  if (!t.trim() || t.includes("?")) return [];
+  const out = [];
+  for (const bruta of t.split(/[\n;]+|(?<=[.!?])\s+/)) {
+    const frase = bruta.trim();
+    if (frase.length < 12 || frase.length > 400) continue;
+    if (!RX_DECISAO.test(frase)) continue;
+    out.push({ texto: frase, categoria: "decisao", importancia: 3, fixa: 0 });
+  }
+  return out.slice(0, 2);
+}
+
+// Grava automaticamente as decisões declaradas pela CEO.
+export function registrarDecisoes(texto, { projeto = "", origem = "" } = {}) {
+  let n = 0;
+  for (const d of detectarDecisoes(texto)) {
+    try {
+      addMemory({ texto: "Decisão da CEO: " + d.texto, categoria: "decisao", projeto, importancia: d.importancia, fixa: 0, confianca: "usuario", origem: origem || "auto:decisao" });
+      n++;
+    } catch {}
+  }
+  return n;
 }
 
 export function updateMemory(id, campos) {
@@ -50,8 +158,10 @@ export function listMemories({ q = "", categoria = "", limite = 200 } = {}) {
     .all(...[...(categoria ? [categoria] : []), limite]);
 }
 
-// Recuperação seletiva para o contexto de um turno
-export function recall(texto, limite = 8) {
+// Recuperação seletiva para o contexto de um turno.
+// O contexto de QUALQUER conversa nova leva: fixas + relevantes (busca por
+// texto) + decisões recentes + memórias do projeto em foco.
+export function recall(texto, limite = 8, { projeto = "", limiteDecisoes = 6, limiteProjeto = 6 } = {}) {
   const fixas = db.prepare("SELECT * FROM memories WHERE fixa=1 ORDER BY importancia DESC, atualizado DESC LIMIT 15").all();
   let relevantes = [];
   const fq = ftsQuery(texto);
@@ -61,14 +171,83 @@ export function recall(texto, limite = 8) {
         WHERE memories_fts MATCH ? AND m.fixa=0 ORDER BY score - (m.importancia * 0.6) LIMIT ?`).all(fq, limite);
     } catch { relevantes = []; }
   }
+  // decisões recentes (o que já foi decidido não se redecide a cada conversa)
+  const decisoes = db.prepare(`SELECT * FROM memories WHERE categoria IN (${CATEGORIAS_DECISAO.map(() => "?").join(",")})
+    ORDER BY importancia DESC, atualizado DESC LIMIT ?`).all(...CATEGORIAS_DECISAO, limiteDecisoes);
+  // memórias do projeto citado no assunto/na conversa
+  let doProjeto = [];
+  const p = String(projeto || "").trim();
+  if (p) {
+    doProjeto = db.prepare(`SELECT * FROM memories WHERE projeto=? AND fixa=0 AND categoria NOT IN (${CATEGORIAS_DECISAO.map(() => "?").join(",")})
+      ORDER BY importancia DESC, atualizado DESC LIMIT ?`).all(p, ...CATEGORIAS_DECISAO, limiteProjeto);
+  }
   // completa com as mais recentes importantes se a busca trouxe pouco
   if (relevantes.length < 3) {
     const extra = db.prepare("SELECT * FROM memories WHERE fixa=0 AND importancia>=3 ORDER BY atualizado DESC LIMIT ?").all(5);
     for (const e of extra) if (!relevantes.find(r => r.id === e.id)) relevantes.push(e);
   }
-  const ids = [...fixas, ...relevantes].map(m => m.id);
+  const ids = [...new Set([...fixas, ...relevantes, ...decisoes, ...doProjeto].map(m => m.id))];
   if (ids.length) db.prepare(`UPDATE memories SET usado=usado+1 WHERE id IN (${ids.map(() => "?").join(",")})`).run(...ids);
-  return { fixas, relevantes };
+  return { fixas, relevantes, decisoes, doProjeto };
+}
+
+// Só as decisões (usado no teste e no painel)
+export function listDecisoes(limite = 20) {
+  return db.prepare(`SELECT * FROM memories WHERE categoria IN (${CATEGORIAS_DECISAO.map(() => "?").join(",")})
+    ORDER BY atualizado DESC LIMIT ?`).all(...CATEGORIAS_DECISAO, limite);
+}
+
+// Descobre de qual projeto a fala trata (nome do projeto citado no texto).
+// Só casa por palavra EXATA (o termo precisa aparecer como palavra inteira),
+// senão "app" puxaria o projeto errado e o contexto vinha contaminado.
+export function detectarProjeto(texto) {
+  const t = String(texto || "").toLowerCase();
+  if (!t.trim()) return "";
+  const palavras = new Set(t.split(/[^a-z0-9áàâãéêíóôõúüç]+/i).filter(Boolean));
+  const achados = [];
+  const candidatos = [...listProjects().map(p => p.nome)];
+  // nomes de projeto citados nas memórias também contam (projeto ainda não cadastrado)
+  for (const m of db.prepare("SELECT DISTINCT projeto FROM memories WHERE projeto<>''").all()) candidatos.push(m.projeto);
+  for (const nome of [...new Set(candidatos)]) {
+    const n = String(nome || "").toLowerCase();
+    if (!n) continue;
+    // casa o nome inteiro como palavra exata
+    const tokens = n.split(/[^a-z0-9áàâãéêíóôõúüç]+/i).filter(Boolean);
+    if (tokens.length && tokens.every(tk => palavras.has(tk)) && tokens.length >= 2) { achados.push({ nome, peso: n.length }); continue; }
+    // casa uma palavra significativa do nome
+    const partes = tokens.filter(x => x.length > 3 && !["jay", "co", "ltd", "app", "the"].includes(x));
+    for (const parte of partes) if (palavras.has(parte)) { achados.push({ nome, peso: parte.length }); break; }
+  }
+  achados.sort((a, b) => b.peso - a.peso);
+  return achados[0]?.nome || "";
+}
+
+// ---------- Aprendizado de erro → solução ----------
+// Quando uma tarefa que JÁ FALHOU é concluída com verificação aprovada, o
+// par erro/solução vira memória permanente (categoria erro_solucao): o mesmo
+// erro não se repete porque a solução já está no contexto.
+export function registrarAprendizadoTarefa(tarefa) {
+  const t = tarefa || {};
+  const estado = String(t.estado || "");
+  const tentativas = Number(t.tentativas || 0);
+  const concludedOk = estado === "concluida" || /APROVADO/i.test(String(t.veredito || ""));
+  if (!concludedOk) return null;
+  // a tarefa já falhou antes? (tentativa > 1, estado anterior 'falhou' ou evento de reprovação)
+  let jaFalhou = tentativas > 1 || estado === "falhou" || /REPROVADO|falhou/i.test(String(t.veredito || ""));
+  let erroAnterior = "";
+  if (!jaFalhou && t.id) {
+    try {
+      const ev = db.prepare("SELECT texto FROM task_events WHERE task=? AND (tipo='revisao' OR tipo='estado') AND (texto LIKE '%REPROVADO%' OR texto LIKE '%→ falhou%' OR texto LIKE '%falhou%') ORDER BY id DESC LIMIT 3").all(t.id);
+      if (ev.length) { jaFalhou = true; erroAnterior = String(ev[0].texto || "").slice(0, 600); }
+    } catch {}
+  }
+  if (!jaFalhou) return null;
+  const erro = (String(t.veredito || "").match(/(?:REPROVADO|NÃO CONFIRMADO)[:\s]*(.{0,600})/i)?.[1] || erroAnterior || "falha anterior da tarefa").trim();
+  const solucao = String(t.resultado || t.progresso || "").trim().slice(0, 900) || "tarefa corrigida e verificada com sucesso";
+  try {
+    const r = registrarErroSolucao({ erro, solucao, projeto: String(t.projeto || ""), tarefa: String(t.id || ""), origem: "tarefa:" + (t.id || "") });
+    return r;
+  } catch { return null; }
 }
 
 // ---------- Projetos ----------
