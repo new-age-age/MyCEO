@@ -77,7 +77,8 @@ function evid(id, chave, valor) {
 }
 function hashArquivo(f) { try { return crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex").slice(0, 16); } catch { return null; } }
 // limite de uso / cota do modelo do executor
-const RX_LIMITE = /usage limit|rate.?limit|limit (reached|exceeded)|quota|too many requests|\b429\b|hit your (usage )?limit|limite de uso|credit balance|overloaded/i;
+// inclui os erros do OmniRoute: model_cooldown / "All credentials ... cooling down"
+const RX_LIMITE = /usage limit|rate.?limit|limit (reached|exceeded)|quota|too many requests|\b429\b|hit your (usage )?limit|limite de uso|credit balance|overloaded|model_cooldown|cooling down|credentials.*(exhausted|refused)/i;
 
 function ev(task, tipo, texto) {
   db.prepare("INSERT INTO task_events(task,tipo,texto,criado) VALUES(?,?,?,?)").run(task, tipo, String(texto).slice(0, 4000), now());
@@ -331,6 +332,21 @@ export function followUp(id, mensagem, quem = "gestor") {
 
 function killTree(pid) { try { spawn("taskkill", ["/pid", String(pid), "/t", "/f"], { windowsHide: true }); } catch {} }
 
+// Tarefas em 'aguardando_modelo' cujo tempo de espera acabou voltam para a fila.
+// Trocador de modelo: quando o modelo gratuito bateu o limite, o próximo modelo
+// da lista entra antes de a tarefa voltar para a fila.
+export async function retomarAguardandoModelo() {
+  for (const t of db.prepare("SELECT * FROM tasks WHERE estado='aguardando_modelo'").all()) {
+    let e = {}; try { e = JSON.parse(t.evidencias || "{}"); } catch {}
+    if (!e.retomar_em || Date.now() >= e.retomar_em) {
+      try {
+        if (e.trocar_modelo) await aplicarTrocaModelo(t, "limite do modelo gratuito");
+        setEstado(t.id, "fila", { progresso: "retomando: nova tentativa após limite do modelo" }, "tempo de espera do limite encerrado");
+      } catch (err) { ev(t.id, "erro", "retomada após limite do modelo falhou: " + err.message); }
+    }
+  }
+}
+
 // ---------- Agendador da fila ----------
 let pumping = false;
 export async function pump() {
@@ -343,17 +359,7 @@ export async function pump() {
     // tarefas sem progresso há tempo demais: interrompe e devolve à fila (retomando do checkpoint)
     verificarSemProgresso();
     // cota do modelo liberada? volta para a fila
-    for (const t of db.prepare("SELECT * FROM tasks WHERE estado='aguardando_modelo'").all()) {
-      let e = {}; try { e = JSON.parse(t.evidencias || "{}"); } catch {}
-      if (!e.retomar_em || Date.now() >= e.retomar_em) {
-        try {
-          // trocador de modelo: quando o modelo gratuito bateu o limite, o próximo
-          // modelo da lista entra antes de a tarefa voltar para a fila.
-          if (e.trocar_modelo) await aplicarTrocaModelo(t, "limite do modelo gratuito");
-          setEstado(t.id, "fila", { progresso: "retomando: nova tentativa após limite do modelo" }, "tempo de espera do limite encerrado");
-        } catch (err) { ev(t.id, "erro", "retomada após limite do modelo falhou: " + err.message); }
-      }
-    }
+    await retomarAguardandoModelo();
     const fila = db.prepare("SELECT * FROM tasks WHERE estado IN ('fila','aguardando_execucao') ORDER BY criado").all();
     for (const t of fila) {
       if (running.has(t.id)) continue; // aguarda o encerramento do executor interrompido
@@ -630,6 +636,8 @@ async function aplicarTrocaModelo(t, motivo) {
   ev(t.id, "troca_modelo", JSON.stringify({ de, para, motivo: String(motivo || "limite do modelo").slice(0, 300) }));
   evid(t.id, "troca_modelo", { de, para, motivo: String(motivo || "limite do modelo").slice(0, 300), em: now() });
   evid(t.id, "trocar_modelo", false);
+  let e0 = {}; try { e0 = JSON.parse(getTask(t.id)?.evidencias || "{}"); } catch {}
+  evid(t.id, "trocas_seguidas", Number(e0.trocas_seguidas || 0) + 1);
   audit("gestor", "troca_modelo", `${t.id}: ${de} → ${para} (${motivo})`);
   return { de, para };
 }
@@ -662,8 +670,9 @@ export async function forcarTrocaModelo(id, motivo = "troca de modelo solicitada
 // Espera de 60 s antes de trocar de modelo: dá chance de o cooldown do modelo
 // atual expirar, mas não segura a tarefa por muito tempo.
 const ESPERA_TROCA_MODELO_MS = 60 * 1000;
+const MAX_TROCAS_SEGUIDAS = 6;
 
-function aguardarModelo(id, motivo) {
+export function aguardarModelo(id, motivo) {
   const t = getTask(id);
   const espera = Math.min(4 * 3600e3, 30 * 60e3 * Math.pow(2, Math.max(0, (t.tentativas || 1) - 1)));
   // Claude Pro no limite: tenta a alternativa gratuita (mesmo Claude Code, modelos gratuitos do OmniRoute) se o objetivo permitir
@@ -678,8 +687,13 @@ function aguardarModelo(id, motivo) {
     // Modelo gratuito em cooldown/429: troca para o próximo modelo gratuito disponível.
     // A troca acontece quando a tarefa volta da espera (ver pump) — o modelo novo
     // é gravado em evidencias.troca_modelo com o próximo da lista.
-    const retomar = Date.now() + ESPERA_TROCA_MODELO_MS;
-    setEstado(id, "aguardando_modelo", { progresso: "limite do modelo gratuito: trocando de modelo em 1 min" }, "limite de uso detectado");
+    // Proteção contra laço: depois de MAX_TROCAS_SEGUIDAS trocas sem sucesso (todos os
+    // modelos no limite), a espera passa a ser o backoff normal e o contador recomeça.
+    let ev0 = {}; try { ev0 = JSON.parse(t.evidencias || "{}"); } catch {}
+    const esgotou = Number(ev0.trocas_seguidas || 0) >= MAX_TROCAS_SEGUIDAS;
+    if (esgotou) evid(id, "trocas_seguidas", 0);
+    const retomar = Date.now() + (esgotou ? espera : ESPERA_TROCA_MODELO_MS);
+    setEstado(id, "aguardando_modelo", { progresso: esgotou ? `todos os modelos gratuitos no limite; nova tentativa em ${Math.round(espera / 60e3)} min` : "limite do modelo gratuito: trocando de modelo em 1 min" }, "limite de uso detectado");
     evid(id, "limite_modelo", { executor: t.executor, modelo: t.modelo || "gratis", em: now(), motivo: String(motivo).slice(0, 300), trocar_modelo: true });
     evid(id, "trocar_modelo", true);
     evid(id, "retomar_em", retomar);

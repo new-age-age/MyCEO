@@ -165,6 +165,87 @@ caso("tarefas claude_gratis registram o modelo", () => {
   return "coluna modelo presente, valor inicial 'gratis'";
 });
 
+// (i) o detector de limite reconhece as mensagens REAIS do executor/OmniRoute
+caso("RX_LIMITE reconhece as mensagens reais de limite", async () => {
+  const src = fs.readFileSync(path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\//, "")), "..", "gestor", "tasks.js"), "utf8");
+  const m = src.match(/const RX_LIMITE = (\/.*\/[a-z]*);/);
+  if (!m) throw new Error("não achei RX_LIMITE em gestor/tasks.js");
+  const rx = new RegExp(m[1].slice(1, m[1].lastIndexOf("/")), m[1].slice(m[1].lastIndexOf("/") + 1));
+  const reais = [
+    "Request rejected (429) - All cred",                                   // mensagem real do Claude Code/OmniRoute
+    "API Error: Request rejected (429) - All credentials for model gratis are exhausted",
+    '{"error":{"code":"model_cooldown","message":"All credentials for model gemini-3.5-flash are cooling down"}}',
+    "API Error: 429 rate_limit_error",
+  ];
+  for (const txt of reais) if (!rx.test(txt)) throw new Error("não reconheceu: " + txt);
+  // texto normal NÃO pode ser tratado como limite (evita falso positivo)
+  for (const txt of ["implementado com sucesso, testes passaram", "corrigir o arquivo X"]) {
+    if (rx.test(txt)) throw new Error("falso positivo em: " + txt);
+  }
+  return "4 mensagens reais detectadas, 0 falsos positivos";
+});
+
+// (j) caminho automático: limite (429) → aguardando_modelo (~60 s) → troca de modelo → fila
+// A emergência fica ligada no banco temporário para que nenhum pump agendado inicie executores.
+caso("limite 429 do claude_gratis agenda a troca e a retomada troca o modelo", async () => {
+  const { setEmergency } = await import("../gestor/permissions.js");
+  const { aguardarModelo, retomarAguardandoModelo } = await import("../gestor/tasks.js");
+  setEmergency(true, "teste");
+  process.env.GESTOR_MODELOS_GRATIS = "gratis,gemini/gemini-3.5-flash,nvidia/z-ai/glm-5.3-flash";
+  resetarCacheModelos();
+  const t = createTask({ executor: "claude_gratis", titulo: "auto429", objetivo: "tarefa de teste do caminho automático" });
+  checkpoint(t.id, "etapa A");
+  db.prepare("UPDATE tasks SET estado='executando' WHERE id=?").run(t.id);
+  aguardarModelo(t.id, "API Error: Request rejected (429) - All credentials for model gratis are exhausted");
+  let a = getTask(t.id), e = JSON.parse(a.evidencias || "{}");
+  if (a.estado !== "aguardando_modelo") throw new Error("estado esperado aguardando_modelo, veio " + a.estado);
+  if (!e.trocar_modelo) throw new Error("trocar_modelo não marcado");
+  const falta = e.retomar_em - Date.now();
+  if (falta < 30e3 || falta > 90e3) throw new Error("espera fora de ~60 s: " + falta);
+  // antes do prazo: continua aguardando
+  await retomarAguardandoModelo();
+  if (getTask(t.id).estado !== "aguardando_modelo") throw new Error("retomou antes do prazo");
+  // prazo vencido: troca o modelo e volta para a fila, mantendo os checkpoints
+  db.prepare("UPDATE tasks SET evidencias=json_set(evidencias,'$.retomar_em',1) WHERE id=?").run(t.id);
+  await retomarAguardandoModelo();
+  a = getTask(t.id); e = JSON.parse(a.evidencias || "{}");
+  if (a.estado !== "fila") throw new Error("não voltou para a fila: " + a.estado);
+  if (a.modelo !== "gemini/gemini-3.5-flash") throw new Error("modelo não trocado: " + a.modelo);
+  if (e.trocar_modelo) throw new Error("marca trocar_modelo não foi limpa");
+  if (!listCheckpoints(t.id).some(c => c.etapa === "etapa A")) throw new Error("checkpoint perdido");
+  cancelTask(t.id, "teste");
+  setEmergency(false, "teste");
+  return "aguardando ~60 s → gratis → gemini, de volta à fila com checkpoint";
+});
+
+// (k) proteção contra laço: após 6 trocas seguidas sem sucesso, espera o backoff normal
+caso("todos os modelos no limite: após 6 trocas a espera vira backoff longo", async () => {
+  const { setEmergency } = await import("../gestor/permissions.js");
+  const { aguardarModelo, retomarAguardandoModelo } = await import("../gestor/tasks.js");
+  setEmergency(true, "teste");
+  resetarCacheModelos();
+  const t = createTask({ executor: "claude_gratis", titulo: "laco", objetivo: "tarefa de teste da proteção contra laço" });
+  for (let i = 1; i <= 6; i++) {
+    db.prepare("UPDATE tasks SET estado='executando' WHERE id=?").run(t.id);
+    aguardarModelo(t.id, "429 too many requests");
+    const e = JSON.parse(getTask(t.id).evidencias || "{}");
+    if (e.retomar_em - Date.now() > 90e3) throw new Error(`troca ${i}: espera longa cedo demais`);
+    db.prepare("UPDATE tasks SET evidencias=json_set(evidencias,'$.retomar_em',1) WHERE id=?").run(t.id);
+    await retomarAguardandoModelo();
+  }
+  let e = JSON.parse(getTask(t.id).evidencias || "{}");
+  if (e.trocas_seguidas !== 6) throw new Error("contador esperado 6, veio " + e.trocas_seguidas);
+  db.prepare("UPDATE tasks SET estado='executando' WHERE id=?").run(t.id);
+  aguardarModelo(t.id, "429 too many requests");
+  e = JSON.parse(getTask(t.id).evidencias || "{}");
+  const falta = e.retomar_em - Date.now();
+  if (falta < 10 * 60e3) throw new Error("7º limite deveria esperar o backoff longo, espera=" + falta);
+  if (e.trocas_seguidas !== 0) throw new Error("contador não recomeçou: " + e.trocas_seguidas);
+  cancelTask(t.id, "teste");
+  setEmergency(false, "teste");
+  return `6 trocas de 1 min, depois espera de ${Math.round(falta / 60e3)} min`;
+});
+
 let falhas = 0;
 for (const c of casos) {
   try { const r = await c.fn(); console.log("PASSOU " + c.nome + (r ? " — " + r : "")); }
