@@ -20,6 +20,7 @@ import { complete } from "./llm.js";
 import { notify } from "./notify.js";
 import { redact } from "./security.js";
 import { impressaoDigital, avaliarProgresso } from "./progresso.js";
+import { modelosGratis, proximoModelo } from "./modelos.js";
 
 const LIMITES = { claude: 1, claude_gratis: 1, codex: 1, powershell: 2 };
 const MAX_PESADAS = 2;          // claude+codex simultâneos no total
@@ -344,7 +345,14 @@ export async function pump() {
     // cota do modelo liberada? volta para a fila
     for (const t of db.prepare("SELECT * FROM tasks WHERE estado='aguardando_modelo'").all()) {
       let e = {}; try { e = JSON.parse(t.evidencias || "{}"); } catch {}
-      if (!e.retomar_em || Date.now() >= e.retomar_em) try { setEstado(t.id, "fila", { progresso: "retomando: nova tentativa após limite do modelo" }, "tempo de espera do limite encerrado"); } catch {}
+      if (!e.retomar_em || Date.now() >= e.retomar_em) {
+        try {
+          // trocador de modelo: quando o modelo gratuito bateu o limite, o próximo
+          // modelo da lista entra antes de a tarefa voltar para a fila.
+          if (e.trocar_modelo) await aplicarTrocaModelo(t, "limite do modelo gratuito");
+          setEstado(t.id, "fila", { progresso: "retomando: nova tentativa após limite do modelo" }, "tempo de espera do limite encerrado");
+        } catch (err) { ev(t.id, "erro", "retomada após limite do modelo falhou: " + err.message); }
+      }
     }
     const fila = db.prepare("SELECT * FROM tasks WHERE estado IN ('fila','aguardando_execucao') ORDER BY criado").all();
     for (const t of fila) {
@@ -464,10 +472,12 @@ function start(t) {
     const args = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS];
     if (sessao) args.push("--resume", sessao);
     // claude_gratis: o mesmo Claude Code, com modelos gratuitos pelo OmniRoute (combo "gratis"), config separada
+    // t.modelo permite trocar o modelo concreto quando um deles entra em cooldown/429.
+    const modeloGratis = (t.modelo || "").trim() || "gratis";
     const env = t.executor === "claude_gratis"
-      ? cleanEnv({ CLAUDE_CONFIG_DIR: path.join(os.homedir(), ".fcc", "claude-config"), ANTHROPIC_BASE_URL: "http://127.0.0.1:20128", ANTHROPIC_AUTH_TOKEN: "local-omniroute", ANTHROPIC_MODEL: "gratis", ANTHROPIC_DEFAULT_OPUS_MODEL: "gratis", ANTHROPIC_DEFAULT_SONNET_MODEL: "gratis", ANTHROPIC_DEFAULT_HAIKU_MODEL: "gratis", ANTHROPIC_SMALL_FAST_MODEL: "gratis", CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", API_TIMEOUT_MS: "600000", DISABLE_AUTOUPDATER: "1" })
+      ? cleanEnv({ CLAUDE_CONFIG_DIR: path.join(os.homedir(), ".fcc", "claude-config"), ANTHROPIC_BASE_URL: "http://127.0.0.1:20128", ANTHROPIC_AUTH_TOKEN: "local-omniroute", ANTHROPIC_MODEL: modeloGratis, ANTHROPIC_DEFAULT_OPUS_MODEL: modeloGratis, ANTHROPIC_DEFAULT_SONNET_MODEL: modeloGratis, ANTHROPIC_DEFAULT_HAIKU_MODEL: modeloGratis, ANTHROPIC_SMALL_FAST_MODEL: modeloGratis, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", API_TIMEOUT_MS: "600000", DISABLE_AUTOUPDATER: "1" })
       : cleanEnv({ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
-    if (t.executor === "claude_gratis") args.push("--model", "gratis");
+    if (t.executor === "claude_gratis") args.push("--model", modeloGratis);
     proc = spawn("claude", args, { cwd, env, windowsHide: true });
   } else if (t.executor === "codex") {
     const base = ["exec"];
@@ -607,6 +617,52 @@ function start(t) {
 }
 
 function recebidoTrabalho(texto) { return texto.length > 400; }
+
+// Aplica a troca para o próximo modelo gratuito: grava o novo modelo na tarefa,
+// registra a evidência "troca_modelo" com {de, para, motivo} e limpa a marca
+// que pediu a troca. Os checkpoints da tarefa são preservados (a retomada
+// continua de onde parou).
+async function aplicarTrocaModelo(t, motivo) {
+  const de = t.modelo || "gratis";
+  const lista = await modelosGratis();
+  const para = proximoModelo(de, lista);
+  upd(t.id, { modelo: para });
+  ev(t.id, "troca_modelo", JSON.stringify({ de, para, motivo: String(motivo || "limite do modelo").slice(0, 300) }));
+  evid(t.id, "troca_modelo", { de, para, motivo: String(motivo || "limite do modelo").slice(0, 300), em: now() });
+  evid(t.id, "trocar_modelo", false);
+  audit("gestor", "troca_modelo", `${t.id}: ${de} → ${para} (${motivo})`);
+  return { de, para };
+}
+
+// Força a troca de modelo imediato: interrompe o processo em andamento e
+// agenda a retomada com o próximo modelo gratuito, sem perder checkpoints.
+export async function forcarTrocaModelo(id, motivo = "troca de modelo solicitada") {
+  const t = getTask(id);
+  if (!t) throw new Error("tarefa não encontrada");
+  const r = running.get(id);
+  if (r) {
+    interrompidos.add(id);          // o close do processo não chama finish
+    if (r.proc?.pid) killTree(r.proc.pid);
+  }
+  const troca = await aplicarTrocaModelo(t, motivo);
+  ev(id, "troca_modelo_forcada", JSON.stringify({ ...troca, motivo: String(motivo).slice(0, 300) }));
+  // retoma imediatamente com o novo modelo
+  try {
+    const atual = getTask(id);
+    if (atual.estado === "aguardando_modelo") setEstado(id, "fila", { progresso: "retomando com outro modelo" }, "troca de modelo");
+    else if (["enviada", "recebida", "executando"].includes(atual.estado)) {
+      // o processo foi interrompido acima: devolve a tarefa à fila para retomar do último checkpoint
+      setEstado(id, "fila", { progresso: "retomando com outro modelo" }, "troca de modelo");
+    } else if (atual.estado === "fila") upd(id, { progresso: "retomando com outro modelo" });
+  } catch (e) { ev(id, "erro", "forcarTrocaModelo: " + e.message); }
+  setImmediate(pump);
+  return { ...troca, tarefa: getTask(id) };
+}
+
+// Espera de 60 s antes de trocar de modelo: dá chance de o cooldown do modelo
+// atual expirar, mas não segura a tarefa por muito tempo.
+const ESPERA_TROCA_MODELO_MS = 60 * 1000;
+
 function aguardarModelo(id, motivo) {
   const t = getTask(id);
   const espera = Math.min(4 * 3600e3, 30 * 60e3 * Math.pow(2, Math.max(0, (t.tentativas || 1) - 1)));
@@ -618,6 +674,17 @@ function aguardarModelo(id, motivo) {
     setEstado(id, "aguardando_modelo", { progresso: "limite do Claude Pro: usando alternativa gratuita" }, "limite de uso detectado");
     evid(id, "limite_modelo", { executor: "claude", em: now(), motivo: String(motivo).slice(0, 300), retomar_em: 0 });
     evid(id, "retomar_em", 0);
+  } else if (t.executor === "claude_gratis") {
+    // Modelo gratuito em cooldown/429: troca para o próximo modelo gratuito disponível.
+    // A troca acontece quando a tarefa volta da espera (ver pump) — o modelo novo
+    // é gravado em evidencias.troca_modelo com o próximo da lista.
+    const retomar = Date.now() + ESPERA_TROCA_MODELO_MS;
+    setEstado(id, "aguardando_modelo", { progresso: "limite do modelo gratuito: trocando de modelo em 1 min" }, "limite de uso detectado");
+    evid(id, "limite_modelo", { executor: t.executor, modelo: t.modelo || "gratis", em: now(), motivo: String(motivo).slice(0, 300), trocar_modelo: true });
+    evid(id, "trocar_modelo", true);
+    evid(id, "retomar_em", retomar);
+    notify("Modelo no limite", `${t.titulo}: modelo ${t.modelo || "gratis"} indisponível; trocando para outro modelo gratuito`, { tipo: "info", chave: "limite:" + t.executor + ":" + t.id });
+    audit("gestor", "limite_modelo_gratis", `${id}: modelo ${t.modelo || "gratis"} no limite; troca agendada`);
   } else {
     setEstado(id, "aguardando_modelo", { progresso: `limite do modelo; nova tentativa em ${Math.round(espera / 60e3)} min` }, "limite de uso detectado");
     evid(id, "retomar_em", Date.now() + espera);
