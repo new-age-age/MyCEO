@@ -170,6 +170,67 @@ export function interromperTarefa(id, quem = "supervisor") {
   return getTask(id);
 }
 
+// ---------- Detector de falta de progresso ----------
+function minutosSemProgresso() {
+  const v = parseFloat(process.env.GESTOR_SEM_PROGRESSO_MIN ?? "12");
+  return Number.isFinite(v) && v >= 0 ? v : 12;
+}
+function normArq(a) { return String(a || "").trim().replace(/\\/g, "/").replace(/^\.\//, "").toLowerCase(); }
+function parseBriefing(t) { try { return JSON.parse(t.briefing || "{}"); } catch { return {}; } }
+
+// Conta quantas vezes a tarefa já foi interrompida por falta de progresso
+export function contagemSemProgresso(id) {
+  return db.prepare("SELECT COUNT(*) AS n FROM task_checkpoints WHERE task=? AND estado='sem_progresso'").get(id)?.n || 0;
+}
+
+// Executor da próxima tentativa: claude_gratis sem progresso 2× troca para codex
+// (a não ser que o objetivo peça explicitamente para não fazer fallback: [sem_fallback])
+export function proximoExecutor(t) {
+  if (!t) return t?.executor || "";
+  if (t.executor === "claude_gratis" && !/\[sem_fallback\]/.test(t.objetivo || "") && contagemSemProgresso(t.id) >= 2) return "codex";
+  return t.executor;
+}
+
+// Tarefas em recebida/executando sem nenhum evento de atividade há GESTOR_SEM_PROGRESSO_MIN minutos
+// são interrompidas e devolvidas à fila, retomando do último checkpoint (com troca de executor quando couber).
+export function verificarSemProgresso(agora = Date.now()) {
+  const min = minutosSemProgresso();
+  const limiteMs = min * 60e3;
+  const afetadas = [];
+  if (limiteMs === 0) return afetadas;
+  for (const t of db.prepare("SELECT * FROM tasks WHERE estado IN ('recebida','executando')").all()) {
+    const ref = t.ultima_atividade || t.iniciado || 0;
+    if (!ref || agora - ref < limiteMs) continue;
+    // powershell sem saída não emite eventos de progresso; usa o tempo desde o início
+    try {
+      ev(t.id, "sem_progresso", `sem progresso há ${min} min (${t.estado})`);
+      checkpoint(t.id, `sem progresso há ${min} min`, "sem_progresso");
+    } catch (e) { ev(t.id, "erro", "verificarSemProgresso: " + e.message); continue; }
+    const troca = proximoExecutor(t);
+    try { interromperTarefa(t.id, "detector de progresso"); } catch (e) { ev(t.id, "erro", "verificarSemProgresso: " + e.message); continue; }
+    // só troca de executor se a tarefa realmente voltou para a fila (ainda tem tentativas)
+    if (troca && troca !== t.executor && getTask(t.id)?.estado === "fila") {
+      upd(t.id, { executor: troca, sessao_executor: "" });
+      ev(t.id, "troca_executor", `${t.executor} → ${troca}: sem progresso`);
+      audit("detector-progresso", "troca_executor", `${t.id}: ${t.executor} → ${troca}`);
+    }
+    afetadas.push(t.id);
+  }
+  return afetadas;
+}
+
+// Arquivos do briefing de t que também estão no briefing de outra tarefa ativa
+// (enviada/recebida/executando/verificando) — caminhos normalizados.
+export function arquivosEmConflito(t) {
+  if (!t) return [];
+  const meus = (parseBriefing(t).arquivos || []).map(normArq).filter(Boolean);
+  if (!meus.length) return [];
+  const outras = db.prepare(`SELECT * FROM tasks WHERE estado IN ('enviada','recebida','executando','verificando') AND id != ?`).all(t.id);
+  const emUso = new Set();
+  for (const o of outras) for (const a of (parseBriefing(o).arquivos || [])) emUso.add(normArq(a));
+  return [...new Set(meus.filter(a => emUso.has(a)))];
+}
+
 // Mensagem extra para uma tarefa (continua a mesma sessão do executor)
 export function followUp(id, mensagem, quem = "gestor") {
   const t = getTask(id);
@@ -193,6 +254,8 @@ export function pump() {
   pumping = true;
   try {
     if (emergencyActive()) return;
+    // tarefas sem progresso há tempo demais: interrompe e devolve à fila (retomando do checkpoint)
+    verificarSemProgresso();
     // cota do modelo liberada? volta para a fila
     for (const t of db.prepare("SELECT * FROM tasks WHERE estado='aguardando_modelo'").all()) {
       let e = {}; try { e = JSON.parse(t.evidencias || "{}"); } catch {}
@@ -203,6 +266,16 @@ export function pump() {
       const emUso = [...running.values()].filter(r => r.executor === t.executor || (r.executor.startsWith("claude") && t.executor.startsWith("claude"))).length;
       const pesadas = [...running.values()].filter(r => r.executor !== "powershell").length;
       if (emUso >= (LIMITES[t.executor] || 1)) continue;
+      // proteção de conflito: não inicia se outra tarefa ativa mexe nos mesmos arquivos
+      const conflitos = arquivosEmConflito(t);
+      if (conflitos.length) {
+        const txt = "aguardando arquivos em uso por outra tarefa: " + conflitos.join(", ");
+        if (!/^aguardando arquivos em uso por outra tarefa/.test(t.progresso || "")) { // registra uma única vez
+          ev(t.id, "aguardando_conflito", txt);
+          upd(t.id, { progresso: "aguardando arquivos em uso por outra tarefa" });
+        }
+        continue;
+      }
       // uma tarefa por pasta de cada vez (um executor não confunde/estraga a entrega do outro)
       if (t.diretorio && [...running.keys()].some(id => getTask(id)?.diretorio === t.diretorio)) continue;
       if (t.executor !== "powershell") {
@@ -318,7 +391,12 @@ function start(t) {
   if (!proc) {
     running.set(t.id, { proc: { pid: 0 }, executor: t.executor });
     evid(t.id, "comandos", [t.objetivo.slice(0, 2000)]);
-    runPS(t.objetivo, { cwd, timeoutMs: TIMEOUT_MIN.powershell * 60e3, maxOut: 30000 }).then(r => {
+    runPS(t.objetivo, { cwd, timeoutMs: TIMEOUT_MIN.powershell * 60e3, maxOut: 30000, onSpawn: p => {
+      // processo real exposto: cancelamento/interrupção consegue matar o comando de verdade
+      const r = running.get(t.id);
+      if (r) r.proc = p;
+      upd(t.id, { pid: p.pid });
+    } }).then(r => {
       running.delete(t.id);
       if (interrompidos.delete(t.id)) return; // interrupção solicitada: interromperTarefa cuida do estado
       upd(t.id, { codigo_retorno: r.codigo ?? (r.ok ? 0 : 1) });
