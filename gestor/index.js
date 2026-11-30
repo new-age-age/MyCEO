@@ -45,6 +45,7 @@ export function mountGestor(app, server, { config, auth }) {
   r.get("/capacidades", wrap((req, res) => ok(res, listarCapacidades())));
   r.get("/modelos", wrap((req, res) => ok(res, listarModelos())));
   r.get("/autodesenvolvimento", wrap((req, res) => ok(res, listAutodev(20))));
+  r.post("/autodesenvolvimento", wrap(async (req, res) => ok(res, await iniciarAlteracao({ objetivo: String(req.body?.objetivo || ""), titulo: String(req.body?.titulo || ""), executor: req.body?.executor || "claude_gratis", origem: quem(req) }))));
   r.post("/capacidades/testar", wrap(async (req, res) => ok(res, req.body?.nome ? await testarCapacidade(String(req.body.nome)) : await testarTodas({ incluirNaoPeriodicas: !!req.body?.todas }))));
 
   // ---------- Estado geral ----------

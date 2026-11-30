@@ -54,7 +54,7 @@ export const TOOL_DEFS = [
   fn("automacao_alterar", "Ativa, pausa, executa agora ou exclui uma automação.", { id: S("id"), operacao: S("ativar|pausar|executar|excluir") }, ["id", "operacao"]),
   fn("notificar", "Envia notificação ao celular da CEO. Use só para o que importa (concluído, erro importante, autorização, meta atingida).", { titulo: S("título curto"), mensagem: S("mensagem"), tipo: S("info|sucesso|erro|atencao") }, ["titulo", "mensagem"]),
   fn("capacidades", "Catálogo REAL das suas capacidades: o que foi comprovado por teste (funcional), o que falhou e o que nunca foi testado. Consulte ANTES de afirmar que sabe ou consegue fazer algo. Com testar=nome, roda o teste real agora.", { testar: S("nome da capacidade a testar agora (opcional)") }),
-  fn("app_alterar", "Altera o PRÓPRIO app Jay's Co. (interface, funções, correções) com segurança: cria uma cópia isolada, delega ao Claude Code, valida (integridade + testes) e só então publica; se a versão nova falhar, o vigia volta sozinho para a anterior. Use quando a CEO pedir mudança no app.", { objetivo: S("o que mudar, com detalhes e critério de pronto"), titulo: S("título curto") }, ["objetivo"]),
+  fn("app_alterar", "Altera o PRÓPRIO app Jay's Co. (interface, funções, correções) com segurança: cria uma cópia isolada, delega ao Claude Code, valida (integridade + testes) e só então publica; se a versão nova falhar, o vigia volta sozinho para a anterior. Use quando a CEO pedir mudança no app.", { objetivo: S("o que mudar, com detalhes e critério de pronto"), titulo: S("título curto"), executor: { type: "string", enum: ["claude_gratis", "codex", "claude"], description: "quem implementa (padrão claude_gratis, gratuito)" } }, ["objetivo"]),
   fn("app_versoes", "Mostra as alterações do app (em andamento, publicadas, revertidas) ou reverte a última publicação (reverter=true).", { reverter: { type: "boolean", description: "true para voltar à versão anterior" } }),
   fn("recursos_pc", "Mostra RAM/CPU livres e consumo do Gestor.", {}),
   fn("emergencia", "PARA TUDO: cancela tarefas, pausa automações, bloqueia ferramentas. Use só se a CEO pedir.", { ativar: B("true para ativar") }, ["ativar"]),
@@ -177,8 +177,8 @@ async function run(name, a, ctx) {
       return `EM ANDAMENTO:\n${ativos.map(t => `${t.id} [${ESTADOS[t.estado] || t.estado}] ${t.executor}: ${t.titulo} — ${t.progresso}`).join("\n") || "(nenhuma)"}\nRECENTES:\n${rec.map(t => `${t.id} [${t.estado}] ${t.titulo} — ${t.veredito.slice(0, 120)}`).join("\n") || "(nenhuma)"}`;
     }
     case "app_alterar": {
-      const r = await iniciarAlteracao({ objetivo: a.objetivo, titulo: a.titulo, origem: ctx.origem || "gestor" });
-      return { conteudo: `Alteração ${r.id} registrada: cópia isolada na branch ${r.branch} (a partir da versão ${r.base}); tarefa ${r.tarefa} NA FILA para o Claude Code. Nada foi alterado na produção ainda. Ela só será publicada se passar na validação; o sistema avisa.`, ok: true };
+      const r = await iniciarAlteracao({ objetivo: a.objetivo, titulo: a.titulo, executor: a.executor || "claude_gratis", origem: ctx.origem || "gestor" });
+      return { conteudo: `Alteração ${r.id} registrada: cópia isolada na branch ${r.branch} (a partir da versão ${r.base}); tarefa ${r.tarefa} NA FILA para o executor ${a.executor || "claude_gratis"}. Nada foi alterado na produção ainda. Ela só será publicada se passar na validação; o sistema avisa.`, ok: true };
     }
     case "app_versoes": {
       if (a.reverter) { const r = await reverter(ctx.origem || "ceo"); return { conteudo: `Revertendo para a versão ${r.voltou_para}; o servidor reinicia em segundos.`, ok: true }; }

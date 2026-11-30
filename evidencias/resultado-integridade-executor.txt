@@ -1,0 +1,48 @@
+OK     sintaxe server.js
+OK     sintaxe gestor/auth.js
+OK     sintaxe gestor/autodev.js
+OK     sintaxe gestor/automations.js
+OK     sintaxe gestor/brain.js
+OK     sintaxe gestor/capacidades.js
+OK     sintaxe gestor/db.js
+OK     sintaxe gestor/index.js
+OK     sintaxe gestor/llm.js
+OK     sintaxe gestor/mcp.js
+OK     sintaxe gestor/memory.js
+OK     sintaxe gestor/notify.js
+OK     sintaxe gestor/pc.js
+OK     sintaxe gestor/permissions.js
+OK     sintaxe gestor/security.js
+OK     sintaxe gestor/seed.js
+OK     sintaxe gestor/skills.js
+OK     sintaxe gestor/tasks.js
+OK     sintaxe gestor/tools.js
+OK     sintaxe gestor/verdade.js
+OK     sintaxe gestor/voice-asr-worker.js
+OK     sintaxe gestor/voice.js
+OK     sintaxe public/app.js
+OK     sintaxe public/mic-worklet.js
+OK     sintaxe public/painel.js
+OK     sintaxe public/sw.js
+OK     sintaxe public/voice.js
+OK     protegido: verificador de afirmações (anti-execução fictícia) (gestor/verdade.js)
+OK     protegido: portão da verdade ligado no turno do Gestor (gestor/brain.js)
+OK     protegido: auditoria de afirmações bloqueadas (gestor/brain.js)
+OK     protegido: máquina de estados das tarefas (gestor/tasks.js)
+OK     protegido: regra de conclusão só com validação independente (gestor/tasks.js)
+OK     protegido: registro de auditoria (gestor/db.js)
+OK     protegido: auditoria de toda ferramenta executada (gestor/tools.js)
+OK     protegido: controle de permissões nas ferramentas (gestor/tools.js)
+OK     protegido: interrupção emergencial (gestor/permissions.js)
+OK     protegido: autenticação obrigatória (server.js)
+OK     protegido: rota de saúde usada pelo vigia (server.js)
+OK     protegido: vigia independente com rollback automático (scripts/gestor-servico.ps1)
+OK     servidor desta versão subiu e respondeu /healthz
+OK     página de login responde
+OK     API protegida exige login (401 sem token)
+OK     login funciona
+OK     status do Gestor responde com login
+OK     interface principal responde
+OK     teste do verificador de afirmações
+
+INTEGRIDADE APROVADA (46 verificações)

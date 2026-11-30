@@ -35,3 +35,10 @@ Prompt mestre recebido em 29/11/2026. Versão estável marcada: tag git `versao-
 - Codex: teste E (tarefa real criada pelo Gestor) enviada→recebida→executando→validação→concluída. Pendência antiga "fluxo do Codex não re-testado" RESOLVIDA.
 - Automação "Monitoramento Stickers LINE": trocada de tarefa Claude Code a cada hora (gastava cota e "passava" só com Test-Path) para script python determinístico (0 tokens).
 - Autodesenvolvimento real em andamento: ad_mx1q5idqn2zrv (mostrar versão na tela inicial), pedido feito pelo chat do próprio Gestor.
+
+## 30/11/2026 — Continuidade com execução delegada (Advisor Strategy)
+| Etapa | Requisito | Executor | Estado | Evidência | Próxima ação |
+|---|---|---|---|---|---|
+| 1 Limpeza | §23 segurança | supervisor (scripts) | COMPROVADO | instância 3778 (pid 10404) encerrada; aparelho d_mx1pkda6196ah "Teste de aceitação (Claude)" revogado → API devolve 401; 1 vigia, 1 servidor, 1 OmniRoute; 8082 desligada | — |
+| 2 OmniRoute | §19 roteamento | — (leitura de logs) | COMPROVADO (limite real) | combo "gratis" (prioridade: gemini-3.5-flash → glm-5.3 → minimax-m3.1 → flash-lite); 29/11 11:24:00 gemini-3.5-flash HTTP 429 → mesma requisição atendida por glm-5.3 HTTP 200 (call_logs ~/.omniroute/storage.sqlite); request_cost_ledger: 0 lançamentos (sem cobrança); provedores: gemini, nvidia, groq (chaves gratuitas) | teste controlado de 429 no executor |
+| 3 Delegação | §5/§10 | supervisor | EM ANDAMENTO | autodev aceita executor (padrão claude_gratis), POST /api/gestor/autodesenvolvimento (backups *.bak-executor) | validar integridade, publicar, delegar Etapa 4 ao claude_gratis |

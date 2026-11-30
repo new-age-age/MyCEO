@@ -39,8 +39,10 @@ const REGRAS = `REGRAS DO AUTODESENVOLVIMENTO (obrigatórias):
 - Não precisa mexer em números ?v= de cache: o servidor versiona a interface automaticamente pelo commit (o celular atualiza sozinho).
 - Teste o que fizer. Ao final: node scripts/verificar-integridade.mjs . 3779 precisa passar.`;
 
-export async function iniciarAlteracao({ objetivo, titulo = "", origem = "gestor" }) {
+export async function iniciarAlteracao({ objetivo, titulo = "", origem = "gestor", executor = "claude_gratis" }) {
   if (!objetivo) throw new Error("descreva a alteração");
+  // Advisor Strategy: o executor gratuito implementa; Claude Pro (claude) e Codex ficam como alternativas
+  if (!["claude_gratis", "codex", "claude"].includes(executor)) throw new Error("executor inválido para autodesenvolvimento");
   const ativa = db.prepare("SELECT id FROM autodev WHERE estado IN ('preparando','desenvolvendo','publicando')").get();
   if (ativa) throw new Error(`já há uma alteração do app em andamento (${ativa.id}); uma por vez`);
   const id = uid("ad_");
@@ -58,7 +60,7 @@ export async function iniciarAlteracao({ objetivo, titulo = "", origem = "gestor
   db.prepare("INSERT INTO autodev(id,objetivo,branch,pasta,base,estado,criado,atualizado) VALUES(?,?,?,?,?,?,?,?)").run(id, objetivo, branch, pasta, base, "desenvolvendo", now(), now());
   // 2) delegação ao Claude Code na cópia, com validação independente
   const t = createTask({
-    executor: "claude", titulo: (titulo || "Alterar o app: " + objetivo).slice(0, 110), projeto: "Jay's Co. — app do Gestor", diretorio: pasta, origem,
+    executor, titulo: (titulo || "Alterar o app: " + objetivo).slice(0, 110), projeto: "Jay's Co. — app do Gestor", diretorio: pasta, origem,
     objetivo: `${objetivo}\n\n${REGRAS}`,
     criterio: "A alteração pedida está implementada nesta cópia, commitada na branch, e a verificação de integridade passa.",
     verificacao: `$env:JAYS_DB_ORIGEM = "${path.join(RAIZ, "data", "gestor.db")}"; git -C "${pasta}" diff --quiet ${base} HEAD; if ($LASTEXITCODE -eq 0) { Write-Output 'nenhum commit novo na branch'; exit 1 }; node scripts/verificar-integridade.mjs . 3779`,
