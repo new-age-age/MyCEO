@@ -4,10 +4,18 @@
 # com HTTPS automático (necessário para o microfone no iPhone/Android).
 # ============================================================
 $ts = "C:\Program Files\Tailscale\tailscale.exe"
+if (-not (Test-Path $ts)) {
+  Write-Host "0/4 Instalando o Tailscale (instalador oficial assinado)..." -ForegroundColor Cyan
+  $inst = Get-ChildItem "$env:USERPROFILE\Downloads\tailscale-setup-*.exe" | Where-Object { (Get-AuthenticodeSignature $_.FullName).SignerCertificate.Subject -match "O=Tailscale Inc\." } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if (-not $inst) { Write-Host "Instalador não encontrado em Downloads." -ForegroundColor Red; Read-Host "Enter"; exit 1 }
+  Start-Process $inst.FullName -ArgumentList "/install","/quiet","/norestart" -Wait
+  Start-Sleep 8
+}
+Set-Service Tailscale -StartupType Automatic
 Write-Host "1/4 Reiniciando o serviço do Tailscale..." -ForegroundColor Cyan
 Restart-Service Tailscale -Force; Start-Sleep 6
 Write-Host "2/4 Login: uma página vai abrir no navegador. Entre com sua conta (Google/Microsoft/Apple)." -ForegroundColor Cyan
-& $ts up --timeout=180s
+& $ts up --unattended --timeout=300s
 $st = & $ts status --json | ConvertFrom-Json
 if ($st.BackendState -ne "Running") { Write-Host "Tailscale não conectou ($($st.BackendState)). Rode este script de novo." -ForegroundColor Red; Read-Host "Enter para sair"; exit 1 }
 $nome = $st.Self.DNSName.TrimEnd(".")
