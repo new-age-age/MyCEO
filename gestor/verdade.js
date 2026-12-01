@@ -13,6 +13,7 @@ const T_ARQUIVO = ["arquivo_escrever", "pasta_criar", "arquivo_mover", "arquivo_
 const T_MEMORIA = ["memoria_salvar", "memoria_corrigir", "projeto_atualizar"];
 const T_EXECUTAR = ["powershell", "abrir", "processo_encerrar", "mouse_clicar", "teclado_digitar", "teclado_teclas", "automacao_criar", "automacao_alterar", "notificar", "tarefa_criar", "tarefa_cancelar", "emergencia"];
 const T_VER = ["tela_ver", "arquivo_ler", "processos", "recursos_pc", "powershell", "tarefa_status", "automacao_listar", "projetos_listar", "memoria_buscar", "capacidades"];
+const T_AUTOMACAO = ["automacao_criar", "automacao_alterar"];
 
 const AGENTES = "(claude|codex|chatgpt|executor|agente|kaizen|tinta|radar|analista|equipe|time)";
 // cada regra: padrão de afirmação de ação concluída (1ª pessoa, passado) → ferramentas que a comprovam
@@ -25,6 +26,8 @@ const REGRAS = [
   { tipo: "execução", rx: /\b(executei|rodei|iniciei|abri|fechei|encerrei|instalei|configurei|cliquei|digitei|liguei|desliguei|reiniciei|agendei|publiquei|notifiquei|avisei|enviei|mandei|baixei|testei|verifiquei|conferi|cancelei|parei|ativei|desativei)\b/i, ok: [...T_EXECUTAR, ...T_ARQUIVO, ...T_VER, ...T_DELEGAR] },
   { tipo: "observação", rx: /\b(olhei|vi na tela|chequei|consultei|li o arquivo|li a pasta)\b/i, ok: T_VER },
   { tipo: "conclusão", rx: /\b(j[aá] )?(est[aá]|foi|ficou|deixei)\s+(tudo\s+)?(pronto|feito|conclu[ií]do|resolvido|enviado|criado|salvo|instalado|configurado|corrigido|publicado|entregue)\b/i, ok: [...T_EXECUTAR, ...T_ARQUIVO, ...T_MEMORIA, ...T_DELEGAR], tarefaConcluida: true, soTurno: true },
+  // Afirmação de automação criada/agendada: requer automacao_criar ou automacao_alterar
+  { tipo: "automação", rx: /\b(automa[çc][aã]o|automa[çc][aã]oes)\b.{0,40}\b(criada|criei|agendada|agendado|agendei|programada|programei|registrada|configurada)\b|\b(criada|criei|agendada|agendado|agendei|programada|programei|registrada|configurada)\b.{0,40}\bautoma[çc][aã]o\b/i, ok: T_AUTOMACAO, soTurno: true },
 ];
 // frases que NÃO são afirmação de execução (intenção, condição, pergunta, negação, relato de terceiros)
 const NAO_AFIRMA = /^\s*(vou|irei|posso|quer que|devo|pretendo|preciso|se |caso |quando |assim que|ainda n[aã]o|n[aã]o (consegui|executei|fiz|enviei|mandei|criei|tenho)|nunca)|\?\s*$|\b(voc[eê] (criou|salvou|enviou|mandou|abriu|pediu))\b/i;
