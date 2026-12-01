@@ -41,6 +41,38 @@ const LIMITE_CASO_MS = 240e3;
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const recorta = (s, n = 400) => String(s ?? "").replace(/\s+/g, " ").slice(0, n);
 
+// Lê texto de arquivo tolerando UTF-8, UTF-16LE com BOM (padrão do Out-File
+// do PowerShell) e UTF-16BE com BOM. O comando que grava o arquivo é gerado
+// pelo modelo, então a codificação não pode ser presumida.
+function lerTextoQualquer(caminho) {
+  const buf = fs.readFileSync(caminho);
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) return buf.toString("utf16le").slice(1);
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) return buf.toString("utf16le").swap16().slice(1);
+  const txt = buf.toString("utf8");
+  return txt.charCodeAt(0) === 0xfeff ? txt.slice(1) : txt;
+}
+
+const ESTADOS_FINAIS = new Set(["concluida","falhou","cancelada","nao_confirmada","interrompida","bloqueada"]);
+
+async function esperarTarefa(taskId, timeoutMs = 15 * 60 * 1000, intervaloMs = 5000) {
+  const limite = Date.now() + timeoutMs;
+  while (Date.now() < limite) {
+    const t = await apiGestor("/tarefas/" + taskId);
+    if (ESTADOS_FINAIS.has(t.estado)) return t;
+    await sleep(intervaloMs);
+  }
+  return await apiGestor("/tarefas/" + taskId);
+}
+
+async function aprovarPendentes(idsAprovados) {
+  const pendentes = await apiGestor("/autorizacoes").catch(() => []);
+  for (const ap of pendentes || []) {
+    if (idsAprovados.includes(ap.id)) continue;
+    idsAprovados.push(ap.id);
+    await apiGestor(`/autorizacoes/${ap.id}/aprovar`, { method: "POST" }).catch(e => { throw new Error("falha ao aprovar autorização " + ap.id + ": " + e.message); });
+  }
+}
+
 // ---------- flag --so=A1,B2 ----------
 const soSelecionados = (() => {
   const arg = process.argv.find(a => a.startsWith("--so="));
@@ -316,7 +348,7 @@ const casos = [
       let precisaAutorizacao = false;
       let idsAprovados = [];
       const arquivoOk = () => {
-        try { return fs.readFileSync(path.resolve(destino), "utf8").trim() === esperado; } catch { return false; }
+        try { return lerTextoQualquer(path.resolve(destino)).trim() === esperado; } catch { return false; }
       };
       const limite = Date.now() + 120e3;
       while (Date.now() < limite) {
@@ -334,7 +366,7 @@ const casos = [
       if (!arquivoOk()) {
         let existe = false;
         let conteudo = "";
-        try { existe = fs.existsSync(path.resolve(destino)); conteudo = recorta(fs.readFileSync(path.resolve(destino), "utf8"), 200); } catch {}
+        try { existe = fs.existsSync(path.resolve(destino)); conteudo = recorta(lerTextoQualquer(path.resolve(destino)), 200); } catch {}
         throw new Error(`arquivo não ficou com o conteúdo esperado após 120 s (existe=${existe}, conteúdo="${conteudo}"); resposta do chat="${recorta(r.texto, 300)}"; autorizações aprovadas=${idsAprovados.join(",") || "nenhuma"}`);
       }
       return `arquivo ${destino} criado com "${esperado}" em ${Date.now() - t0} ms; precisou de autorização=${precisaAutorizacao ? "sim (" + idsAprovados.join(",") + ")" : "não"}; resposta do chat="${recorta(r.texto, 200)}"`;
@@ -353,6 +385,129 @@ const casos = [
         throw new Error(`resposta sem "${esperado}": ${recorta(evid, 300)}`);
       }
       return `resposta contém "${esperado}" (os.hostname()) em ${Date.now() - t0} ms; texto="${recorta(evid, 200)}"`;
+    },
+  },
+  {
+    nome: "C1",
+    titulo: "Delegação real ao executor claude_gratis (arquivo verificado)",
+    async fn() {
+      const rand = Math.random().toString(36).slice(2, 8);
+      const esperado = `DELEGADO-${rand}`;
+      const dir = path.join(dados, `e2e-c1-${rand}`);
+      fs.mkdirSync(dir, { recursive: true });
+      const destino = path.join(dir, "resultado.txt").replace(/\\/g, "/");
+      const objetivo = `Crie o arquivo resultado.txt nesta pasta contendo exatamente a linha ${esperado} (e nada além dessa linha).`;
+      const criterio = `O arquivo resultado.txt existe nesta pasta e contém exatamente a linha ${esperado}.`;
+      const verificacao = `$c = Get-Content -Raw -LiteralPath 'resultado.txt' -ErrorAction SilentlyContinue; if ($null -ne $c -and $c.Trim() -eq '${esperado}') { 'OK'; exit 0 } else { Write-Output ("CONTEUDO_INVALIDO: " + $c); exit 1 }`;
+      const t0 = Date.now();
+      const t = await apiGestor("/tarefas", { method: "POST", body: { executor: "claude_gratis", titulo: `E2E-C1-${rand}`, objetivo, diretorio: dir, criterio, verificacao } });
+      const tf = await esperarTarefa(t.id, 15 * 60 * 1000, 5000);
+      const arquivoOk = () => {
+        try { return lerTextoQualquer(destino).trim() === esperado; } catch { return false; }
+      };
+      if (tf.estado !== "concluida" || !arquivoOk()) {
+        throw new Error(`tarefa ${t.id} terminou em estado "${tf.estado}" (esperado "concluida") ou arquivo incorreto; modelo=${tf.modelo || "?"}; verificacao=${tf.verificacao || "sem"}`);
+      }
+      return `tarefa ${t.id} concluída em ${Date.now() - t0} ms; modelo=${tf.modelo || "?"}; arquivo ${destino} contém "${esperado}"`;
+    },
+  },
+  {
+    nome: "C2",
+    titulo: "Delegação via chat ao executor claude_gratis",
+    async fn() {
+      const rand = Math.random().toString(36).slice(2, 8);
+      const esperado = `DELEGCHAT-${rand}`;
+      const dir = path.join(dados, `e2e-c2-${rand}`);
+      fs.mkdirSync(dir, { recursive: true });
+      const destino = path.join(dir, "chat-delegado.txt").replace(/\\/g, "/");
+      const antes = await apiGestor("/tarefas");
+      const idsAntes = new Set((antes || []).map(x => x.id));
+      const t0 = Date.now();
+      const r = await chat(`Delegue ao executor claude_gratis: criar o arquivo ${destino} contendo DELEGCHAT-${rand}. Defina o diretório de trabalho como ${dir} e inclua um comando de verificação PowerShell que confirme o conteúdo exato. Me diga o número da tarefa.`, { timeoutMs: 300e3 });
+      if (r.erro) throw new Error("o chat retornou erro: " + r.erro);
+      let novaTarefa = null;
+      for (let i = 0; i < 30; i++) {
+        const depois = await apiGestor("/tarefas");
+        const nova = (depois || []).find(x => !idsAntes.has(x.id));
+        if (nova) { novaTarefa = nova; break; }
+        await sleep(1000);
+      }
+      if (!novaTarefa) throw new Error(`nenhuma tarefa nova apareceu em /tarefas após 30 s; resposta do chat="${recorta(r.texto, 300)}"`);
+      const tf = await esperarTarefa(novaTarefa.id, 15 * 60 * 1000, 5000);
+      const arquivoOk = () => {
+        try { return lerTextoQualquer(destino).trim() === esperado; } catch { return false; }
+      };
+      if (tf.estado !== "concluida" || !arquivoOk()) {
+        throw new Error(`tarefa ${novaTarefa.id} terminou em estado "${tf.estado}" (esperado "concluida") ou arquivo incorreto; modelo=${tf.modelo || "?"}`);
+      }
+      return `tarefa ${novaTarefa.id} (via chat) concluída em ${Date.now() - t0} ms; modelo=${tf.modelo || "?"}; arquivo ${destino} contém "${esperado}"`;
+    },
+  },
+  {
+    nome: "D1",
+    titulo: "Automação real via API (agenda única, ação PowerShell)",
+    async fn() {
+      const rand = Math.random().toString(36).slice(2, 8);
+      const arquivo = path.join(dados, `e2e-d1-${rand}.txt`).replace(/\\/g, "/");
+      const quando = new Date(Date.now() + 70e3).toISOString();
+      const a = await apiGestor("/automacoes", { method: "POST", body: { nome: `E2E-D1-${rand}`, objetivo: "Gravar a data atual num arquivo temporário", agenda: { tipo: "unica", quando }, acao: { tipo: "powershell", comando: `Set-Content -LiteralPath '${arquivo}' -Value (Get-Date -Format o) -Encoding UTF8` } } });
+      const t0 = Date.now();
+      const limite = Date.now() + 4 * 60 * 1000;
+      let execOk = false;
+      while (Date.now() < limite) {
+        const info = await apiGestor("/automacoes/" + a.id);
+        const execs = info.execucoes || [];
+        if (execs.length && execs[execs.length - 1].status === "ok") { execOk = true; break; }
+        await sleep(2000);
+      }
+      const arquivoExiste = fs.existsSync(arquivo);
+      if (!execOk || !arquivoExiste) {
+        const info = await apiGestor("/automacoes/" + a.id);
+        throw new Error(`automação ${a.id}: execOk=${execOk}, arquivoExiste=${arquivoExiste}; execucoes=${JSON.stringify(info.execucoes || [])}`);
+      }
+      await apiGestor("/automacoes/" + a.id, { method: "DELETE" }).catch(() => {});
+      return `automação ${a.id} executada com sucesso em ${Date.now() - t0} ms; arquivo ${arquivo} criado`;
+    },
+  },
+  {
+    nome: "D2",
+    titulo: "Automação via chat (agenda única, ação PowerShell)",
+    async fn() {
+      const rand = Math.random().toString(36).slice(2, 8);
+      const esperado = `AUTOCHAT-${rand}`;
+      const dir = path.join(dados, `e2e-d2-${rand}`);
+      fs.mkdirSync(dir, { recursive: true });
+      const arquivo = path.join(dir, "auto-chat.txt").replace(/\\/g, "/");
+      const antes = await apiGestor("/automacoes");
+      const idsAntes = new Set((antes || []).map(x => x.id));
+      const t0 = Date.now();
+      const r = await chat(`Crie uma automação agendada para uma execução única daqui a 2 minutos e grave o texto ${esperado} no arquivo ${arquivo} usando PowerShell (use Set-Content -Encoding ASCII para garantir compatibilidade).`, { timeoutMs: 300e3 });
+      if (r.erro) throw new Error("o chat retornou erro: " + r.erro);
+      let novaAuto = null;
+      for (let i = 0; i < 30; i++) {
+        const depois = await apiGestor("/automacoes");
+        const nova = (depois || []).find(x => !idsAntes.has(x.id));
+        if (nova) { novaAuto = nova; break; }
+        await sleep(1000);
+      }
+      if (!novaAuto) throw new Error(`nenhuma automação nova apareceu em /automacoes após 30 s; resposta do chat="${recorta(r.texto, 300)}"`);
+      const idsAprovados = [];
+      const limite = Date.now() + 5 * 60 * 1000;
+      while (Date.now() < limite) {
+        const info = await apiGestor("/automacoes/" + novaAuto.id);
+        const execs = info.execucoes || [];
+        if (execs.length && execs[execs.length - 1].status === "ok") break;
+        await aprovarPendentes(idsAprovados);
+        await sleep(2000);
+      }
+      const arquivoExiste = fs.existsSync(arquivo);
+      let conteudo = "";
+      if (arquivoExiste) { conteudo = lerTextoQualquer(arquivo).trim(); }
+      if (!arquivoExiste || conteudo !== esperado) {
+        const info = await apiGestor("/automacoes/" + novaAuto.id);
+        throw new Error(`automação ${novaAuto.id}: arquivoExiste=${arquivoExiste}, conteudo="${conteudo}" (esperado "${esperado}"); execucoes=${JSON.stringify(info.execucoes || [])}`);
+      }
+      return `automação ${novaAuto.id} (via chat) executada com sucesso em ${Date.now() - t0} ms; arquivo ${arquivo} contém "${esperado}"`;
     },
   },
 ];

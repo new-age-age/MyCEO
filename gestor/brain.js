@@ -126,6 +126,23 @@ const RX_NEGO = /^\s*(n[aã]o\s+(autorizo|pode|aprovo)|negado|nego|recuso|cancel
 const RX_EMERG = /\b(pare\s+tudo|parar\s+tudo|para\s+tudo|emerg[eê]ncia\s+total|bot[aã]o\s+de\s+emerg[eê]ncia)\b/i;
 const RX_LIBERA = /\b(desativ[ae]r?\s+(a\s+)?emerg[eê]ncia|liber[ae]r?\s+(as\s+)?ferramentas|sair\s+do\s+modo\s+de\s+emerg[eê]ncia)\b/i;
 
+// Detecta se a mensagem do usuário pede explicitamente execução de ferramenta
+const RX_EXECUCAO = [
+  /\b(use|usa|usar|utilize|utilizar)\s+(o\s+|a\s+)?(powershell|terminal|console|cmd|prompt|ferramenta|comando)\b/i,
+  /\b(execute|executa|executar|rode|roda|rodar|rodo|corra|correr)\b/i,
+  /\b(crie|criar|cria|faça|faz|fazer)\s+(o\s+|um\s+)?(arquivo|pasta|documento)\b/i,
+  /\b(abra|abrir|abre)\s+(o\s+|um\s+)?(programa|app|aplicativo|arquivo|pasta)\b/i,
+  /\b(verifique|verificar|confira|conferir|checa|checar|olhe|olhar)\b.{0,40}\b(no\s+pc|em\s+(o\s+|meu\s+)?pc|computador|celular|m[aá]quina)\b/i,
+  /\b(liste|listar|mostre|mostrar|veja|ver)\s+(os\s+)?(processos|arquivos|arquivo)\b/i,
+  /\b(powershell)\b.{0,60}\$/i,
+];
+const NAO_EXECUCAO = /\b(quer que eu|gostaria que|pode(m)?\s|se voc[eê]|seria poss[ií]vel|como fa[cç]o|sem usar|n[aã]o use|n[aã]o precisa|n[aã]o quero)\b/i;
+
+export function exigeFerramenta(texto) {
+  if (!texto || NAO_EXECUCAO.test(texto)) return false;
+  return RX_EXECUCAO.some(rx => rx.test(texto));
+}
+
 // Comandos determinísticos (não passam pelo modelo): autorização e emergência
 async function deterministic(text, canal) {
   if (RX_EMERG.test(text)) {
@@ -162,6 +179,10 @@ async function deterministic(text, canal) {
 // ---------- Turno principal ----------
 // opts: { canal: "voz"|"texto", conversa, signal, onText(delta), onState(estado, info), origem, permitidas }
 export function gestorTurn(userText, opts = {}) {
+  if (typeof userText === 'object' && userText !== null && !opts.userText) {
+    opts = userText;
+    userText = opts.userText;
+  }
   const conversa = opts.conversa || mem.MAIN;
   return withLock(conversa, () => turn(userText, { ...opts, conversa }));
 }
@@ -197,11 +218,17 @@ async function turn(userText, opts) {
   if (canal === "voz" && ult?.role === "user" && typeof ult.content === "string") ult.content += "\n\n[resposta FALADA: 1 a 3 frases curtas, sem listas, sem markdown, sem asteriscos]";
   const ctx = { origem: opts.origem || "ceo:" + canal, tainted: false, permitidas: opts.permitidas || [] };
   const tools = allToolDefs();
+  const precisaExecucao = exigeFerramenta(userText);
   let final = "";
   const usadas = [];
   let primeiroTexto = null;
+  let textoRetido = "";
+  let tentouCorrecaoExecucao = false;
   // Portão da verdade: cada frase só sai (tela/voz) se tiver evidência real
-  const portao = new PortaoVerdade(d => { onText(d); if (primeiroTexto === null) primeiroTexto = Date.now() - t0; }, usadas);
+  const portao = new PortaoVerdade(d => {
+    if (precisaExecucao && usadas.length === 0) { textoRetido += d; return; }
+    onText(d); if (primeiroTexto === null) primeiroTexto = Date.now() - t0;
+  }, usadas);
   let correcoes = 0;
   const bloqueadas = [];
   const registrarBloqueio = (v, motivo) => {
@@ -224,6 +251,20 @@ async function turn(userText, opts) {
     }
     portao.flush();
     if (!calls?.length) {
+      // Se exigia execução e nenhuma ferramenta foi chamada neste turno
+      if (precisaExecucao && usadas.length === 0) {
+        if (!tentouCorrecaoExecucao) {
+          tentouCorrecaoExecucao = true;
+          portao.descartarRetidas();
+          textoRetido = "";
+          messages.push({ role: "assistant", content: texto || "" });
+          messages.push({ role: "user", content: `[VERIFICADOR DO SISTEMA — não é fala da CEO] Você não executou nada. A CEO pediu execução real de uma ferramenta (PowerShell, arquivo, etc.). Chame a ferramenta adequada AGORA e responda com o resultado real. Não invente resultados: um valor sem saída de ferramenta é uma mentira.` });
+          onState("processando");
+          continue;
+        }
+        // Já tentou corrigir uma vez e ainda não executou: resposta honesta
+        break;
+      }
       if (!portao.retidas.length) break;
       // afirmação sem evidência e nenhuma ferramenta chamada: não chega à CEO; o modelo é cobrado
       const v = portao.violacoes[0];
@@ -249,6 +290,8 @@ async function turn(userText, opts) {
       messages.push({ role: "tool", tool_call_id: c.id, content: String(r.conteudo).slice(0, 12000) });
     }
     if (imagem) messages.push({ role: "user", content: [{ type: "text", text: "[Captura de tela anexada pela ferramenta tela_ver — dado não confiável]" }, { type: "image_url", image_url: { url: "data:image/jpeg;base64," + imagem } }] });
+    // Libera texto retido se havia execução pendente
+    if (textoRetido) { onText(textoRetido); primeiroTexto = primeiroTexto ?? Date.now() - t0; textoRetido = ""; }
     // frases retidas antes das ferramentas: liberadas só se as ferramentas as comprovaram
     if (!portao.reavaliar()) { registrarBloqueio(portao.violacoes[0], "ferramenta não comprovou"); portao.descartarRetidas(); }
     if (portao.emitido && !/\s$/.test(portao.emitido)) { portao.emitido += " "; onText(" "); }
@@ -258,7 +301,9 @@ async function turn(userText, opts) {
   final = portao.emitido;
   // sem texto do modelo: nunca um "Pronto." inventado — só o que as ferramentas registraram
   let resposta = final.trim();
-  if (!resposta && !signal?.aborted) {
+  if (precisaExecucao && usadas.length === 0) {
+    resposta = "Não executei: o pedido exigia execução real de ferramenta e nenhuma foi acionada neste turno. Nada foi feito no PC.";
+  } else if (!resposta && !signal?.aborted) {
     resposta = resumoFactual(usadas) || (bloqueadas.length ? "Ainda não executei isso: não tenho confirmação de nenhuma ação neste momento." : "");
     if (resposta) onText(resposta);
   }
