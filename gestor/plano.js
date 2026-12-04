@@ -28,7 +28,7 @@ export function lerPublicacao() {
 
 const TIPOS = ["autodev", "tarefa", "usuario"];
 const ESTADOS = ["pendente", "executando", "concluida", "aguardando_usuario", "bloqueada", "cancelada"];
-const CAMPOS_DEF = ["titulo", "fase", "prioridade", "depende", "tipo", "executor", "objetivo", "criterio", "verificacao", "max_tentativas", "projeto", "diretorio", "agente"];
+const CAMPOS_DEF = ["titulo", "fase", "prioridade", "depende", "tipo", "executor", "objetivo", "criterio", "verificacao", "max_tentativas", "projeto", "diretorio", "agente", "ao_concluir"];
 
 db.exec(`CREATE TABLE IF NOT EXISTS plano (
   codigo TEXT PRIMARY KEY,
@@ -54,7 +54,7 @@ db.exec(`CREATE TABLE IF NOT EXISTS plano (
 
 // Etapas de projetos (não só do próprio app): pasta de trabalho, projeto e agente especialista.
 // Etapas antigas ficam com '' e continuam funcionando como antes.
-for (const col of ["projeto", "diretorio", "agente"]) {
+for (const col of ["projeto", "diretorio", "agente", "ao_concluir"]) {
   try { db.exec(`ALTER TABLE plano ADD COLUMN ${col} TEXT DEFAULT ''`); } catch {}
 }
 
@@ -107,6 +107,7 @@ export function adicionarEtapa(e = {}) {
     projeto: String(e.projeto || "").slice(0, 120),
     diretorio: String(e.diretorio || "").slice(0, 400),
     agente: String(e.agente || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60),
+    ao_concluir: typeof e.ao_concluir === "string" ? e.ao_concluir.slice(0, 1000) : e.ao_concluir ? JSON.stringify(e.ao_concluir).slice(0, 1000) : "",
   };
   if (def.diretorio && !fs.existsSync(def.diretorio)) throw new Error("diretório da etapa não existe: " + def.diretorio);
   const existente = linha(codigo);
@@ -150,17 +151,33 @@ export function executaveisAgora(projeto = "") {
 
 // Importa um plano inteiro de um arquivo JSON produzido por um executor (planejamento delegado).
 // Tudo ou nada: valida todas as etapas e dependências antes de gravar qualquer uma.
-export function importarPlano(lista, { projeto = "", diretorio = "" } = {}) {
-  if (!Array.isArray(lista) || !lista.length) throw new Error("o arquivo precisa conter uma lista JSON de etapas");
-  const codigos = new Set(lista.map(e => String(e.codigo || "").trim()));
-  const existentes = new Set(listarPlano().map(e => e.codigo));
+// Problemas de um plano inteiro (função pura: usada pela importação e por scripts/validar-plano.mjs).
+// diretorio: se informado, confere que cada agente citado tem perfil em <diretorio>/agentes/<id>.md.
+export function problemasPlano(lista, { existentes = [], diretorio = "" } = {}) {
+  if (!Array.isArray(lista) || !lista.length) return ["o arquivo precisa conter uma lista JSON de etapas (ou {etapas:[...]})"];
+  const codigos = lista.map(e => String(e.codigo || "").trim());
+  const conhecidos = new Set([...codigos, ...existentes]);
   const problemas = [];
+  const vistos = new Set();
+  for (const c of codigos) { if (vistos.has(c)) problemas.push(`código repetido: ${c}`); vistos.add(c); }
   for (const e of lista) {
     const deps = Array.isArray(e.depende) ? e.depende : String(e.depende || "").split(",").map(s => s.trim()).filter(Boolean);
-    for (const d of deps) if (!codigos.has(d) && !existentes.has(d)) problemas.push(`${e.codigo}: depende de "${d}", que não existe`);
+    for (const d of deps) if (!conhecidos.has(d)) problemas.push(`${e.codigo}: depende de "${d}", que não existe`);
     if (e.tipo && !["tarefa", "usuario"].includes(e.tipo)) problemas.push(`${e.codigo}: tipo "${e.tipo}" inválido`);
     for (const x of validarEtapa(e)) problemas.push(`${e.codigo || "?"}: ${x}`);
+    if (diretorio && e.agente && !fs.existsSync(path.join(diretorio, "agentes", String(e.agente).replace(/[^a-zA-Z0-9_-]/g, "") + ".md")))
+      problemas.push(`${e.codigo}: agente "${e.agente}" sem perfil em agentes/${e.agente}.md`);
   }
+  // ciclo de dependências impede o plano de andar
+  const grafo = new Map(lista.map(e => [String(e.codigo), Array.isArray(e.depende) ? e.depende : String(e.depende || "").split(",").map(s => s.trim()).filter(Boolean)]));
+  const estado = new Map();
+  const visita = c => { if (estado.get(c) === 1) return true; if (estado.get(c) === 2 || !grafo.has(c)) return false; estado.set(c, 1); const r = grafo.get(c).some(visita); estado.set(c, 2); return r; };
+  for (const c of grafo.keys()) if (visita(c)) { problemas.push(`ciclo de dependências envolvendo ${c}`); break; }
+  return problemas;
+}
+
+export function importarPlano(lista, { projeto = "", diretorio = "" } = {}) {
+  const problemas = problemasPlano(lista, { existentes: listarPlano().map(e => e.codigo) });
   if (problemas.length) throw new Error("plano recusado, nada gravado:\n- " + problemas.slice(0, 40).join("\n- "));
   return lista.map(e => adicionarEtapa({ ...e, tipo: e.tipo || "tarefa", projeto: e.projeto || projeto, diretorio: e.diretorio || diretorio }));
 }
@@ -277,6 +294,7 @@ export async function tickPlano(overrides = {}) {
               if (!v.passou) { registrarFalha(e, `executor concluiu, mas a verificação da etapa falhou: ${String(v.r.erro || v.r.saida).slice(0, 200)}`, reprovadasNesteTick, dep); continue; }
             }
             mudarEstado(e.codigo, "concluida", { evidencia: String(t.resultado || t.veredito || "").slice(0, 2000) }, "tarefa concluída e validada");
+            executarAoConcluir(e, dep);
             dep.notify("Etapa do plano concluída", `${e.codigo} (${e.titulo || e.tipo})`, { tipo: "sucesso", chave: "plano:" + e.codigo + ":ok" }).catch(() => {});
           } else if (["falhou", "cancelada", "nao_confirmada"].includes(t.estado)) {
             registrarFalha(e, `tarefa ${t.estado}: ${String(t.veredito || t.resultado || t.progresso || "").slice(0, 200)}`, reprovadasNesteTick, dep);
@@ -320,6 +338,24 @@ export async function tickPlano(overrides = {}) {
     return resumoPlano();
   } finally {
     emTick = false;
+  }
+}
+
+// Ação declarada na etapa para quando ela for aprovada. Hoje: {"importar": "<json>", projeto, diretorio}
+// = planejamento delegado — o plano produzido pelo executor entra sozinho no supervisor.
+function executarAoConcluir(e, dep) {
+  if (!e.ao_concluir) return;
+  let a; try { a = JSON.parse(e.ao_concluir); } catch { return; }
+  if (!a.importar) return;
+  try {
+    let lista = JSON.parse(fs.readFileSync(a.importar, "utf8"));
+    if (lista && !Array.isArray(lista)) lista = lista.etapas;
+    const g = importarPlano(lista, { projeto: a.projeto || e.projeto, diretorio: a.diretorio || e.diretorio });
+    audit("plano", "plano_importado", `${e.codigo}: ${g.length} etapas de ${a.importar}`);
+    dep.notify("Plano do projeto importado", `${a.projeto || e.projeto}: ${g.length} etapas`, { tipo: "sucesso", chave: "plano:" + e.codigo + ":imp" }).catch(() => {});
+  } catch (err) {
+    mudarEstado(e.codigo, "bloqueada", {}, "planejamento aprovado, mas a importação falhou: " + String(err.message).slice(0, 600));
+    dep.notify("Importação do plano falhou", `${e.codigo}: ${String(err.message).slice(0, 140)}`, { tipo: "erro", chave: "plano:" + e.codigo + ":impfalha" }).catch(() => {});
   }
 }
 

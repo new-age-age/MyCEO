@@ -118,6 +118,42 @@ await caso("plano_importar: tudo ou nada", async () => {
   return "inválido: nada gravado (3 problemas); válido: 3 etapas com projeto e pasta";
 });
 
+await caso("projeto_planejar cria etapa com validador e importação automática", async () => {
+  fs.mkdirSync(path.join(proj, "docs"), { recursive: true });
+  fs.writeFileSync(path.join(proj, "docs", "MESTRE.md"), "# Projeto\n1. fazer A\n2. fazer B");
+  const r = await execTool("projeto_planejar", { projeto: "Plan", diretorio: proj, documentos: path.join(proj, "docs", "MESTRE.md"), prefixo: "PL" }, ctx);
+  const e = obterEtapa("PL-00-PLANEJAMENTO");
+  ok(e && /validar-plano\.mjs/.test(e.verificacao) && JSON.parse(e.ao_concluir).importar.endsWith("PLANO-ETAPAS.json") && /INTEGRALMENTE/.test(e.objetivo), r.conteudo);
+  const r2 = await execTool("projeto_planejar", { projeto: "Plan", diretorio: proj, documentos: path.join(proj, "nao.md") }, ctx);
+  ok(/ERRO/.test(r2.conteudo), r2.conteudo);
+  return "etapa PL-00-PLANEJAMENTO com validador e ao_concluir; documento inexistente recusado";
+});
+
+const { execFileSync } = await import("child_process");
+const validar = () => { try { return { codigo: 0, saida: execFileSync(process.execPath, [path.resolve("scripts/validar-plano.mjs"), proj], { encoding: "utf8" }) }; } catch (e) { return { codigo: e.status, saida: String(e.stdout) }; } };
+const etapaOk = (c, dep = [], extra = {}) => ({ codigo: c, titulo: c, agente: "quant", objetivo: "Implementar o componente " + c + " com testes unitários e relatório em docs/", criterio: "testes passam", verificacao: "exit 0", depende: dep, ...extra });
+
+await caso("validar-plano reprova plano ruim e aprova plano bom", async () => {
+  fs.writeFileSync(path.join(proj, "docs", "PLANO-ETAPAS.json"), JSON.stringify([etapaOk("P1", ["P2"]), etapaOk("P2", ["P1"]), etapaOk("P3", [], { agente: "fantasma" })]));
+  const r1 = validar();
+  ok(r1.codigo === 1 && /EQUIPE\.md/.test(r1.saida) && /ciclo/.test(r1.saida) && /fantasma/.test(r1.saida), r1.saida);
+  fs.writeFileSync(path.join(proj, "docs", "EQUIPE.md"), "# Equipe\n| quant |");
+  fs.writeFileSync(path.join(proj, "docs", "PLANO-ETAPAS.json"), JSON.stringify({ etapas: [etapaOk("PL-01-A"), etapaOk("PL-02-B", ["PL-01-A"]), { codigo: "PL-03-OK", tipo: "usuario", titulo: "CEO aprova", objetivo: "aprovação da CEO" }] }));
+  const r2 = validar();
+  ok(r2.codigo === 0 && /PLANO APROVADO: 3 etapas/.test(r2.saida), r2.saida);
+  return r2.saida.trim().slice(0, 110);
+});
+
+await caso("etapa de planejamento aprovada importa o plano sozinha", async () => {
+  const { db } = await import("../gestor/db.js");
+  db.prepare("UPDATE plano SET estado='executando', ref='t_plan' WHERE codigo='PL-00-PLANEJAMENTO'").run();
+  db.prepare("UPDATE plano SET estado='cancelada' WHERE codigo NOT LIKE 'PL-%'").run();
+  await tickPlano({ getTask: () => ({ id: "t_plan", estado: "concluida", resultado: "ok" }), runPS: async () => ({ codigo: 0, ok: true, saida: "PLANO APROVADO" }), createTask: o => ({ id: "t_novo_" + o.titulo }), notify: async () => {} });
+  ok(obterEtapa("PL-00-PLANEJAMENTO").estado === "concluida", "planejamento não concluiu");
+  ok(obterEtapa("PL-02-B")?.projeto === "Plan" && obterEtapa("PL-03-OK")?.tipo === "usuario", "plano não importado");
+  return `importadas PL-01-A/PL-02-B/PL-03-OK; PL-01-A ${obterEtapa("PL-01-A").estado}`;
+});
+
 fs.rmSync(proj, { recursive: true, force: true });
 console.log(falhas ? `${falhas} CASO(S) FALHARAM` : "TODOS OS CASOS PASSARAM");
 process.exit(falhas ? 1 : 0);
