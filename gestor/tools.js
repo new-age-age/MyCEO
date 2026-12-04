@@ -21,6 +21,7 @@ import { iniciarAlteracao, listAutodev, reverter } from "./autodev.js";
 import { mcpTools, mcpCall } from "./mcp.js";
 import { adicionarEtapa, atualizarEtapa, obterEtapa, listarPlano, validarEtapa, executaveisAgora, importarPlano } from "./plano.js";
 const resolverPasta = d => pc.resolvePath ? pc.resolvePath(d) : d;
+const RAIZ_APP = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, "$1")), "..");
 // devolve ao modelo o efeito real do plano: quantas etapas podem andar agora sem a CEO
 function avisoExecutaveis(projeto) {
   const ex = executaveisAgora(projeto || "");
@@ -42,7 +43,8 @@ export const TOOL_DEFS = [
   fn("competencias_buscar", "Procura no catálogo de 280+ especialidades profissionais (Agency Agents) e carrega a metodologia da mais adequada para aplicar agora.", { assunto: S("assunto/tipo de especialista desejado"), carregar_id: S("id exato para carregar (opcional)") }, ["assunto"]),
   fn("tarefa_criar", "Delega trabalho de execução a um executor e acompanha em segundo plano. claude = Claude Code com a assinatura Claude Pro (programação, arquivos, pesquisa web, automação de navegador). claude_gratis = o mesmo Claude Code com modelos gratuitos do OmniRoute (use quando o Claude Pro estiver no limite ou para tarefas simples; o sistema troca sozinho quando detecta o limite). codex = Codex (segunda opinião, revisão, desenvolvimento alternativo). powershell = comando/script longo. Use para qualquer coisa que leve mais de ~20 s.", { executor: S("claude|claude_gratis|codex|powershell"), titulo: S("título curto"), objetivo: S("instrução completa e autossuficiente; para powershell, o script"), diretorio: S("pasta de trabalho (projeto)"), projeto: S("nome do projeto"), criterio: S("critério de aceitação verificável"), verificacao: S("comando PowerShell que prova que funcionou (ex.: npm test). Opcional mas recomendado. O executor recebe este comando: cite no objetivo todo arquivo que ele verifica"), agente: S("id do agente especialista do projeto (perfil em <diretorio>/agentes/<id>.md); opcional") }, ["executor", "objetivo"]),
   fn("plano_etapa", "Cria ou atualiza uma ETAPA do plano persistente de um projeto. O supervisor interno inicia sozinho cada etapa 'tarefa' quando todas as dependências estiverem concluídas, cobra o executor, roda a verificação e só então marca concluída. Use para projetos com várias etapas: quebre o trabalho em etapas verificáveis com dependências. tipo usuario = depende de ação/aprovação da CEO (nunca executa sozinha; com verificação, conclui quando ela passar). Para mudar só o estado (pendente, bloqueada, cancelada) informe codigo e estado.", { codigo: S("código único, ex.: TB-01-DADOS"), titulo: S("título curto"), tipo: S("tarefa|usuario"), projeto: S("nome do projeto"), diretorio: S("pasta de trabalho do projeto"), agente: S("id do agente especialista responsável (perfil em <diretorio>/agentes/<id>.md)"), executor: S("claude|claude_gratis|codex (padrão claude_gratis)"), objetivo: S("instrução completa e autossuficiente"), criterio: S("critério de aceitação verificável"), verificacao: S("comando PowerShell que prova a conclusão (código 0)"), depende: S("códigos das etapas das quais depende, separados por vírgula"), prioridade: N("menor = mais urgente (padrão 50)"), fase: S("fase do projeto"), estado: S("só para atualizar: pendente|bloqueada|cancelada") }, ["codigo"]),
-  fn("plano_importar", "Importa de uma vez as etapas de um arquivo JSON (lista de objetos com codigo, titulo, tipo, agente, executor, objetivo, criterio, verificacao, depende[], prioridade, fase) produzido por um executor. Use em projetos grandes: delegue o PLANEJAMENTO detalhado a um executor (que lê o documento inteiro) e importe o resultado. Tudo ou nada: se alguma etapa for inválida, nada é gravado e os problemas voltam para correção.", { arquivo: S("caminho do JSON"), projeto: S("nome do projeto"), diretorio: S("pasta do projeto") }, ["arquivo", "projeto", "diretorio"]),
+  fn("projeto_planejar", "PRIMEIRO PASSO de qualquer projeto grande ou complexo (documento longo, muitas etapas, equipe de especialistas). Cria a etapa de planejamento: um executor forte lê os documentos INTEIROS e produz requisitos numerados, a equipe (docs/EQUIPE.md + agentes/<id>.md) e o plano completo (docs/PLANO-ETAPAS.json); um validador objetivo confere e, aprovado, o plano é importado sozinho e começa a andar. Não monte equipe nem plano grande à mão no chat.", { projeto: S("nome do projeto"), diretorio: S("pasta do projeto"), documentos: S("caminho(s) do(s) documento(s) de referência, separados por ';'"), prefixo: S("prefixo curto dos códigos das etapas, ex.: TB"), executor: S("claude (padrão, planejamento é crítico) | claude_gratis | codex") }, ["projeto", "diretorio", "documentos"]),
+  fn("plano_importar","Importa de uma vez as etapas de um arquivo JSON (lista de objetos com codigo, titulo, tipo, agente, executor, objetivo, criterio, verificacao, depende[], prioridade, fase) produzido por um executor. Use em projetos grandes: delegue o PLANEJAMENTO detalhado a um executor (que lê o documento inteiro) e importe o resultado. Tudo ou nada: se alguma etapa for inválida, nada é gravado e os problemas voltam para correção.", { arquivo: S("caminho do JSON"), projeto: S("nome do projeto"), diretorio: S("pasta do projeto") }, ["arquivo", "projeto", "diretorio"]),
   fn("plano_listar","Lista as etapas do plano (estado real, dependências, tarefa/evidência). Filtre por projeto.", { projeto: S("nome do projeto (opcional)") }),
   fn("tarefa_status", "Mostra tarefas em andamento/recentes ou detalhes de uma tarefa (progresso, eventos, veredito).", { id: S("id da tarefa (opcional)") }),
   fn("tarefa_instruir", "Envia nova instrução a uma tarefa terminada/parada, continuando a MESMA sessão do executor (ex.: pedir correção).", { id: S("id"), mensagem: S("instrução") }, ["id", "mensagem"]),
@@ -78,7 +80,7 @@ function categoria(name, a) {
     case "tarefa_criar": return a.executor === "powershell" ? (commandRisk(a.objetivo) === "alto" ? "comandos_risco" : "comandos") : "executores";
     case "tarefa_instruir": case "tarefa_cancelar": case "app_alterar": case "plano_etapa": return "executores";
     case "plano_listar": return "memoria";
-    case "plano_importar": return "executores";
+    case "plano_importar": case "projeto_planejar": return "executores";
     case "app_versoes": return a.reverter ? "seguranca" : "memoria";
     case "powershell": { const r = commandRisk(a.comando); return r === "alto" ? "comandos_risco" : r === "medio" ? "comandos" : "leitura"; }
     case "arquivo_ler": case "processos": return "leitura";
@@ -195,6 +197,36 @@ async function run(name, a, ctx) {
       if (probs.length) return `ERRO: etapa ${codigo} NÃO gravada: ${probs.join("; ")}. Corrija e chame plano_etapa de novo.`;
       const e = adicionarEtapa(def);
       return `etapa ${e.codigo} ${existente ? "atualizada" : "criada"}: ${e.titulo || ""} [${e.tipo}, estado real ${e.estado}, depende de ${e.depende}, agente ${e.agente || "-"}, executor ${e.executor}]. ${avisoExecutaveis(e.projeto)}`;
+    }
+    case "projeto_planejar": {
+      const dir = resolverPasta(a.diretorio || "");
+      if (!dir || !fs.existsSync(dir)) return "ERRO: pasta do projeto não existe: " + (a.diretorio || "(vazia)");
+      const docs = String(a.documentos || "").split(/[;\n]/).map(s => s.trim()).filter(Boolean).map(resolverPasta);
+      const faltam = docs.filter(d => !fs.existsSync(d));
+      if (!docs.length || faltam.length) return "ERRO: informe os documentos de referência existentes (faltam: " + (faltam.join(", ") || "todos") + ")";
+      const prefixo = String(a.prefixo || a.projeto || "PRJ").normalize("NFD").replace(/[^A-Za-z0-9]/g, "").slice(0, 6).toUpperCase() || "PRJ";
+      const codigo = `${prefixo}-00-PLANEJAMENTO`;
+      const existentes = listarPlano().filter(e => String(e.projeto).toLowerCase() === String(a.projeto || "").toLowerCase() && e.codigo !== codigo).map(e => `${e.codigo} [${e.tipo}, ${e.estado}] ${e.titulo || ""}`);
+      const validador = path.join(RAIZ_APP, "scripts", "validar-plano.mjs");
+      const codExist = listarPlano().filter(e => String(e.projeto).toLowerCase() === String(a.projeto || "").toLowerCase() && e.codigo !== codigo).map(e => e.codigo);
+      const objetivo = [
+        `PLANEJAMENTO COMPLETO DO PROJETO "${a.projeto}" (pasta ${dir}). Você é o arquiteto/planejador; não implemente o projeto agora.`,
+        `1. Leia INTEGRALMENTE os documentos de referência (nunca os altere nem resuma no lugar deles): ${docs.join(" ; ")}. Leia também tudo o que já existe em docs/ e pesquisa/ da pasta (resultados de etapas anteriores).`,
+        `2. Escreva docs/REQUISITOS.md: cada requisito numerado com a seção de origem (ex.: R-13.4 ← seção 13), incluindo limites, proibições e o que exige autorização do proprietário. Nada pode ficar de fora.`,
+        `3. Defina a equipe de agentes especialistas: a quantidade ideal (nem de mais, nem de menos), combinando ou eliminando funções com justificativa. O Gestor NÃO é um agente da equipe. Escreva docs/EQUIPE.md (tabela id, especialidade, responsabilidades, dependências, comunicação, justificativa) e um perfil agentes/<id>.md por agente com: identidade profissional, especialidade, responsabilidades, objetivos, skills e ferramentas concretas (bibliotecas, repositórios, executor), memória (agentes/memoria/<id>.md), indicadores de desempenho, critério de conclusão, limites e quando pedir ajuda.`,
+        `4. Escreva docs/PLANO-ETAPAS.json: lista JSON de etapas cobrindo TODAS as etapas/fases dos documentos, em ordem de dependência. Cada etapa: {"codigo":"${prefixo}-NN-NOME","titulo","fase","tipo":"tarefa"|"usuario","agente":"<id com perfil>","executor":"claude_gratis"|"claude"|"codex","prioridade":N,"depende":["códigos"],"objetivo":"instrução completa e autossuficiente: o que fazer, arquivos a produzir, onde, e como testar","criterio":"aceitação verificável","verificacao":"comando PowerShell que sai com código 0 só se a entrega existir e estiver correta (rode testes/scripts; não só Test-Path)"}.`,
+        `   Regras: "usuario" SÓ para decisões, aprovações ou ações pessoais do proprietário (ex.: aprovar novas tecnologias, mudar limites financeiros, ir para operação real) — trabalho executável é sempre "tarefa". O que não depende de aprovação deve poder começar já (pelo menos uma etapa "tarefa" sem dependências). Etapas grandes devem ser quebradas em partes que caibam em ~45 min de executor. executor padrão claude_gratis; "claude" só para etapas críticas de raciocínio.`,
+        codExist.length ? `   Etapas já existentes deste projeto (podem ser citadas em "depende" pelos códigos; para substituí-las use o mesmo código): ${existentes.join(" | ")}` : "",
+        `5. Rode a verificação abaixo, corrija até passar e relate a saída real.`,
+      ].filter(Boolean).join("\n");
+      const e = adicionarEtapa({
+        codigo, titulo: `Planejamento completo: ${a.projeto}`, tipo: "tarefa", fase: "planejamento", prioridade: 1,
+        projeto: a.projeto, diretorio: dir, executor: a.executor || "claude", objetivo,
+        criterio: "REQUISITOS.md, EQUIPE.md, perfis agentes/*.md e PLANO-ETAPAS.json completos; validador aprova",
+        verificacao: `node "${validador}" "${dir}" "${codExist.join(",")}"`,
+        ao_concluir: { importar: path.join(dir, "docs", "PLANO-ETAPAS.json"), projeto: a.projeto, diretorio: dir },
+      });
+      return `etapa ${e.codigo} criada (executor ${e.executor}, estado real ${e.estado}). O supervisor do plano a inicia no próximo ciclo; quando o validador aprovar, o plano docs/PLANO-ETAPAS.json é importado SOZINHO e as etapas começam pela ordem das dependências. Acompanhe com plano_listar.`;
     }
     case "plano_importar": {
       const arq = resolverPasta(a.arquivo || "");

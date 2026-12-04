@@ -175,13 +175,21 @@ function resolvido(chave, descricao) {
 export async function cicloMonitor() {
   const rel = [];
   // 1) OmniRoute (cérebro)
-  const o = await http("http://127.0.0.1:20128/v1/models", { headers: { authorization: "Bearer local-omniroute" } }, 4000);
-  if (o.status === 200) resolvido("omniroute", "OmniRoute voltou a responder");
-  else { rel.push("omniroute fora do ar"); await problema("omniroute", "OmniRoute (cérebro do Gestor) não responde na porta 20128", async () => {
-    // mesmo método já comprovado no vigia: Start-Process do PowerShell (processo independente do Gestor)
+  // Vivo = qualquer resposta HTTP < 500. /v1/models exige chave própria e responde 401 com o servidor
+  // saudável: exigir 200 gerou 388 "religamentos" falsos (05/12/2026), todos inúteis (porta ocupada).
+  const o = await http("http://127.0.0.1:20128/v1/models", { headers: { authorization: "Bearer local-omniroute" } }, 8000);
+  if (o.status > 0 && o.status < 500) resolvido("omniroute", "OmniRoute voltou a responder");
+  else { rel.push("omniroute fora do ar"); await problema("omniroute", `OmniRoute (cérebro do Gestor) não responde na porta 20128 (${o.status ? "HTTP " + o.status : "sem resposta"})`, async () => {
+    // Processo TRAVADO ainda segura a porta: Start-Process falharia com "port in use". Encerra o dono da
+    // porta (só se for node/omniroute) e então religa pelo método já comprovado no vigia.
     const omni = path.join(process.env.APPDATA || "", "npm", "omniroute.cmd").replace(/'/g, "''");
-    const r = await pc.runPS(`Start-Process -FilePath '${omni}' -ArgumentList 'serve','--daemon','--no-open','--no-tray' -WindowStyle Hidden`, { timeoutMs: 30000 });
-    return r.ok ? "religando OmniRoute (Start-Process)" : "falha ao religar: " + r.erro.slice(0, 150);
+    const r = await pc.runPS(`$c = Get-NetTCPConnection -LocalPort 20128 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+$msg = 'porta livre'
+if ($c) { $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+  if ($p -and $p.ProcessName -match 'node|omniroute') { Stop-Process -Id $p.Id -Force; Start-Sleep -Seconds 2; $msg = "processo travado $($p.Id) encerrado" } else { $msg = "porta ocupada por $($p.ProcessName); não encerrado" } }
+Start-Process -FilePath '${omni}' -ArgumentList 'serve','--daemon','--no-open','--no-tray' -WindowStyle Hidden
+Write-Output $msg`, { timeoutMs: 40000 });
+    return r.ok ? `religando OmniRoute (${String(r.saida || "").trim().slice(0, 80)})` : "falha ao religar: " + String(r.erro).slice(0, 150);
   }, { minCiclos: 2 }); } // 2 checagens seguidas (~3 min) antes de agir: PC ocupado não vira falso alarme
   // 2) RAM e disco
   const livreMB = os.freemem() / 1048576;
