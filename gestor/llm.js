@@ -81,7 +81,22 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Stream com ferramentas e "hedging": se o 1º modelo não der o primeiro sinal em
 // hedgeMs, o próximo da fila é acionado em paralelo; vence quem responder primeiro.
 // Eventos: {type:"text",delta} | {type:"tool_calls",calls} | {type:"done",model}
-export async function* streamChat({ messages, tools, signal, maxTokens, modelos, canal }) {
+// Segunda passada automática: se nenhum modelo deu sinal (cooldown/429 lento do OmniRoute + modelo
+// travado consumiram o prazo), os que falharam ou estouraram o tempo já estão penalizados e vão para o
+// fim da fila; uma nova passada começa pelos saudáveis. Incidente real em 05/12/2026: turno do chat
+// perdido com "Nenhum modelo respondeu: tempo esgotado" enquanto 3 modelos estavam saudáveis.
+export async function* streamChat(opts) {
+  try {
+    yield* streamChatPassada(opts);
+  } catch (e) {
+    const voz = opts.canal === "voz";
+    if (opts.signal?.aborted || voz || opts._repetida || !/^Nenhum modelo respondeu/.test(e.message)) throw e;
+    if (process.env.GESTOR_LOG_LLM) console.log(`[llm] segunda passada após: ${e.message}`);
+    yield* streamChatPassada({ ...opts, _repetida: true });
+  }
+}
+
+async function* streamChatPassada({ messages, tools, signal, maxTokens, modelos, canal }) {
   // MODO DE TESTE (só com a variável GESTOR_LLM_FAKE, usada pela instância de testes na porta 3778):
   // respostas roteirizadas para provar o comportamento do backend com um modelo que mente ou falha.
   if (process.env.GESTOR_LLM_FAKE && canal !== "fundo") { yield* respostaFalsa(); return; }
@@ -131,6 +146,8 @@ export async function* streamChat({ messages, tools, signal, maxTokens, modelos,
     }
     if (!vencedor) {
       if (signal?.aborted) throw new Error("cancelado");
+      // quem ainda estava pendurado sem dar sinal também vai para o fim da fila
+      for (const a of ativos) penalidade.set(a.model, Date.now() + PENA_MS);
       throw new Error("Nenhum modelo respondeu: " + (ultimoErro?.message || "?"));
     }
     // cancela os perdedores; modelo lento é penalizado
