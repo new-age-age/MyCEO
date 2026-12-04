@@ -28,7 +28,7 @@ const ok = (c, m) => { if (!c) throw new Error(m); };
 const ctx = { aprovado: true, origem: "teste" };
 
 await caso("plano_etapa cria etapa com projeto/diretorio/agente", async () => {
-  const r = await execTool("plano_etapa", { codigo: "TB-A", titulo: "dados", projeto: "Trading", diretorio: proj, agente: "quant", objetivo: "baixar dados", criterio: "arquivo existe", verificacao: "Test-Path dados.txt" }, ctx);
+  const r = await execTool("plano_etapa", { codigo: "TB-A", titulo: "dados", projeto: "Trading", diretorio: proj, agente: "quant", objetivo: "Baixar os dados históricos de 1 minuto e salvar em dados.txt com relatório de qualidade", criterio: "arquivo existe", verificacao: "Test-Path dados.txt" }, ctx);
   const e = obterEtapa("TB-A");
   ok(e && e.projeto === "Trading" && e.diretorio === proj && e.agente === "quant" && e.tipo === "tarefa", "campos: " + JSON.stringify(e) + " / " + r.conteudo);
   return r.conteudo.slice(0, 90);
@@ -37,22 +37,22 @@ await caso("plano_etapa cria etapa com projeto/diretorio/agente", async () => {
 await caso("atualização parcial preserva campos já definidos", async () => {
   await execTool("plano_etapa", { codigo: "TB-A", prioridade: 10 }, ctx);
   const e = obterEtapa("TB-A");
-  ok(e.objetivo === "baixar dados" && e.agente === "quant" && e.verificacao === "Test-Path dados.txt" && e.prioridade === 10, JSON.stringify(e));
+  ok(e.objetivo === "Baixar os dados históricos de 1 minuto e salvar em dados.txt com relatório de qualidade" && e.agente === "quant" && e.verificacao === "Test-Path dados.txt" && e.prioridade === 10, JSON.stringify(e));
   return "objetivo/agente/verificação mantidos, prioridade 10";
 });
 
 await caso("dependência e só-estado", async () => {
-  await execTool("plano_etapa", { codigo: "TB-B", titulo: "backtest", projeto: "Trading", diretorio: proj, objetivo: "rodar backtest", depende: "TB-A" }, ctx);
+  await execTool("plano_etapa", { codigo: "TB-B", titulo: "backtest", projeto: "Trading", diretorio: proj, objetivo: "Rodar o backtest de payout fixo sobre dados.txt e gravar resultado.json com IC 95%", criterio: "resultado.json existe", verificacao: "Test-Path resultado.json", depende: "TB-A" }, ctx);
   ok(JSON.parse(obterEtapa("TB-B").depende)[0] === "TB-A", "depende não gravado");
   const r = await execTool("plano_etapa", { codigo: "TB-B", estado: "bloqueada" }, ctx);
-  ok(obterEtapa("TB-B").estado === "bloqueada" && obterEtapa("TB-B").objetivo === "rodar backtest", r.conteudo);
+  ok(obterEtapa("TB-B").estado === "bloqueada" && obterEtapa("TB-B").objetivo.startsWith("Rodar o backtest"), r.conteudo);
   await execTool("plano_etapa", { codigo: "TB-B", estado: "pendente" }, ctx);
   return "TB-B depende de TB-A; bloqueada e devolvida a pendente sem perder objetivo";
 });
 
 await caso("tipo autodev recusado pela ferramenta; diretório inexistente recusado", async () => {
   const r1 = await execTool("plano_etapa", { codigo: "X1", tipo: "autodev", objetivo: "x" }, ctx);
-  const r2 = await execTool("plano_etapa", { codigo: "X2", objetivo: "x", diretorio: path.join(proj, "nao-existe") }, ctx);
+  const r2 = await execTool("plano_etapa", { codigo: "X2", objetivo: "Implementar o coletor de dados com testes e relatório completo", criterio: "ok", verificacao: "exit 0", diretorio: path.join(proj, "nao-existe") }, ctx);
   ok(/tipo inválido/.test(r1.conteudo) && !obterEtapa("X1"), r1.conteudo);
   ok(/não existe/.test(r2.conteudo) && !obterEtapa("X2"), r2.conteudo);
   return "ambos recusados, nada gravado";
@@ -74,7 +74,7 @@ await caso("plano_listar filtra por projeto", async () => {
 });
 
 await caso("prompt do executor traz perfil, memória do agente e verificação", async () => {
-  const t = { id: "t_x", objetivo: "baixar dados", criterio: "arquivo existe", verificacao: "Test-Path dados.txt", diretorio: proj, briefing: JSON.stringify({ agente: "quant" }) };
+  const t = { id: "t_x", objetivo: "Baixar os dados históricos de 1 minuto e salvar em dados.txt com relatório de qualidade", criterio: "arquivo existe", verificacao: "Test-Path dados.txt", diretorio: proj, briefing: JSON.stringify({ agente: "quant" }) };
   const p = buildPrompt(t);
   ok(p.includes("Especialidade: estatística de backtest"), "perfil ausente");
   ok(p.includes("deduplicar sinais"), "memória ausente");
@@ -88,6 +88,34 @@ await caso("tarefa sem agente mantém o prompt antigo (regressão)", async () =>
   const p = buildPrompt({ id: "t_y", objetivo: "x", criterio: "", verificacao: "", diretorio: "", briefing: "{}" });
   ok(!p.includes("VOCÊ ATUA COMO") && !p.includes("VERIFICAÇÃO QUE"), "texto extra indevido");
   return "sem blocos novos";
+});
+
+await caso("etapa tarefa incompleta é recusada; trabalho marcado como usuario é recusado", async () => {
+  const r1 = await execTool("plano_etapa", { codigo: "V1", titulo: "motor", projeto: "Trading", diretorio: proj }, ctx);
+  const r2 = await execTool("plano_etapa", { codigo: "V2", tipo: "usuario", titulo: "perfis", objetivo: "Criar os perfis de agentes em agentes/<id>.md", projeto: "Trading", diretorio: proj }, ctx);
+  const r3 = await execTool("plano_etapa", { codigo: "V3", tipo: "usuario", titulo: "aprovar libs", objetivo: "CEO aprova a instalação de lightgbm e optuna (seção 19)", projeto: "Trading", diretorio: proj }, ctx);
+  ok(/NÃO gravada/.test(r1.conteudo) && !obterEtapa("V1"), r1.conteudo);
+  ok(/trabalho executável/.test(r2.conteudo) && !obterEtapa("V2"), r2.conteudo);
+  ok(obterEtapa("V3")?.tipo === "usuario", r3.conteudo);
+  return "V1 e V2 recusadas com motivo; aprovação V3 aceita";
+});
+
+await caso("aviso de etapas executáveis no retorno", async () => {
+  const r = await execTool("plano_etapa", { codigo: "TB-A", prioridade: 11 }, ctx);
+  ok(/executar agora.*TB-A/.test(r.conteudo), r.conteudo);
+  return r.conteudo.split(". ").slice(-1)[0].slice(0, 90);
+});
+
+await caso("plano_importar: tudo ou nada", async () => {
+  const ruim = path.join(proj, "ruim.json"), bom = path.join(proj, "bom.json");
+  const etapa = (c, dep = []) => ({ codigo: c, titulo: c, agente: "quant", objetivo: "Implementar o componente " + c + " com testes unitários e relatório em docs/", criterio: "testes passam", verificacao: "python -I -c \"print(1)\"", depende: dep });
+  fs.writeFileSync(ruim, JSON.stringify([etapa("I1"), { ...etapa("I2", ["NAO-EXISTE"]) }, { codigo: "I3", titulo: "x" }]));
+  const r1 = await execTool("plano_importar", { arquivo: ruim, projeto: "Trading", diretorio: proj }, ctx);
+  ok(/recusado/.test(r1.conteudo) && /NAO-EXISTE/.test(r1.conteudo) && /I3/.test(r1.conteudo) && !obterEtapa("I1"), r1.conteudo);
+  fs.writeFileSync(bom, JSON.stringify({ etapas: [etapa("I1"), etapa("I2", ["I1"]), { codigo: "I0", tipo: "usuario", titulo: "CEO decide a corretora", objetivo: "decisão da CEO sobre corretora" }] }));
+  const r2 = await execTool("plano_importar", { arquivo: bom, projeto: "Trading", diretorio: proj }, ctx);
+  ok(/3 etapa/.test(r2.conteudo) && obterEtapa("I2").diretorio === proj && obterEtapa("I2").projeto === "Trading", r2.conteudo);
+  return "inválido: nada gravado (3 problemas); válido: 3 etapas com projeto e pasta";
 });
 
 fs.rmSync(proj, { recursive: true, force: true });

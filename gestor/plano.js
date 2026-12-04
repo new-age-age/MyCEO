@@ -122,6 +122,49 @@ export function adicionarEtapa(e = {}) {
   return linha(codigo);
 }
 
+// Qualidade mínima de uma etapa criada pelo Gestor (ferramenta/importação), antes de gravar.
+// Etapa 'tarefa' precisa de instrução, critério e verificação objetiva; 'usuario' é só decisão,
+// aprovação ou ação pessoal da CEO — trabalho executável marcado como 'usuario' trava o projeto.
+const VERBO_TRABALHO = /^\s*(criar|crie|escrever|escreva|desenvolver|desenvolva|implementar|implemente|construir|construa|pesquisar|pesquise|gerar|gere|programar|codificar|testar|teste|analisar|analise|baixar|baixe|coletar|colete|definir os perfis|redigir)\b/i;
+export function validarEtapa(e = {}) {
+  const p = [];
+  const tipo = e.tipo || "tarefa";
+  if (!String(e.codigo || "").trim()) p.push("sem código");
+  if (tipo === "tarefa") {
+    if (String(e.objetivo || "").trim().length < 40) p.push("objetivo ausente ou curto demais (escreva a instrução completa e autossuficiente)");
+    if (!String(e.criterio || "").trim()) p.push("sem critério de aceitação");
+    if (!String(e.verificacao || "").trim()) p.push("sem comando de verificação objetiva");
+  }
+  if (tipo === "usuario" && VERBO_TRABALHO.test(String(e.objetivo || e.titulo || "")) && !/aprova|autoriz|decis|decid|login|senha|escolh/i.test(String(e.objetivo || "") + " " + String(e.titulo || "")))
+    p.push("parece trabalho executável marcado como 'usuario' (só decisões, aprovações e ações pessoais da CEO são 'usuario'); use tipo tarefa");
+  return p;
+}
+
+// Etapas que o supervisor pode iniciar agora (pendentes, dependências concluídas, não 'usuario').
+export function executaveisAgora(projeto = "") {
+  const concl = new Set(db.prepare("SELECT codigo FROM plano WHERE estado='concluida'").all().map(r => r.codigo));
+  return db.prepare("SELECT * FROM plano WHERE estado IN ('pendente','executando')").all()
+    .filter(e => (!projeto || String(e.projeto).toLowerCase() === String(projeto).toLowerCase()) && e.tipo !== "usuario")
+    .filter(e => e.estado === "executando" || (() => { try { return JSON.parse(e.depende || "[]").every(c => concl.has(c)); } catch { return false; } })());
+}
+
+// Importa um plano inteiro de um arquivo JSON produzido por um executor (planejamento delegado).
+// Tudo ou nada: valida todas as etapas e dependências antes de gravar qualquer uma.
+export function importarPlano(lista, { projeto = "", diretorio = "" } = {}) {
+  if (!Array.isArray(lista) || !lista.length) throw new Error("o arquivo precisa conter uma lista JSON de etapas");
+  const codigos = new Set(lista.map(e => String(e.codigo || "").trim()));
+  const existentes = new Set(listarPlano().map(e => e.codigo));
+  const problemas = [];
+  for (const e of lista) {
+    const deps = Array.isArray(e.depende) ? e.depende : String(e.depende || "").split(",").map(s => s.trim()).filter(Boolean);
+    for (const d of deps) if (!codigos.has(d) && !existentes.has(d)) problemas.push(`${e.codigo}: depende de "${d}", que não existe`);
+    if (e.tipo && !["tarefa", "usuario"].includes(e.tipo)) problemas.push(`${e.codigo}: tipo "${e.tipo}" inválido`);
+    for (const x of validarEtapa(e)) problemas.push(`${e.codigo || "?"}: ${x}`);
+  }
+  if (problemas.length) throw new Error("plano recusado, nada gravado:\n- " + problemas.slice(0, 40).join("\n- "));
+  return lista.map(e => adicionarEtapa({ ...e, tipo: e.tipo || "tarefa", projeto: e.projeto || projeto, diretorio: e.diretorio || diretorio }));
+}
+
 export function atualizarEtapa(codigo, campos = {}) {
   const e = linha(codigo);
   if (!e) throw new Error("etapa não encontrada: " + codigo);
