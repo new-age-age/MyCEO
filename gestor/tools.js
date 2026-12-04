@@ -19,8 +19,14 @@ import { notify } from "./notify.js";
 import { listarCapacidades, testarCapacidade, CATALOGO, listarModelos } from "./capacidades.js";
 import { iniciarAlteracao, listAutodev, reverter } from "./autodev.js";
 import { mcpTools, mcpCall } from "./mcp.js";
-import { adicionarEtapa, atualizarEtapa, obterEtapa, listarPlano } from "./plano.js";
+import { adicionarEtapa, atualizarEtapa, obterEtapa, listarPlano, validarEtapa, executaveisAgora, importarPlano } from "./plano.js";
 const resolverPasta = d => pc.resolvePath ? pc.resolvePath(d) : d;
+// devolve ao modelo o efeito real do plano: quantas etapas podem andar agora sem a CEO
+function avisoExecutaveis(projeto) {
+  const ex = executaveisAgora(projeto || "");
+  if (ex.length) return `Etapas que o supervisor pode executar agora${projeto ? " em " + projeto : ""}: ${ex.map(e => e.codigo).join(", ")}.`;
+  return `ATENÇÃO: nenhuma etapa${projeto ? " de " + projeto : ""} pode andar agora — tudo depende da CEO ou de dependências. Se existe trabalho que não depende de aprovação (pesquisa, especificação, código com bibliotecas já instaladas), crie etapas 'tarefa' para ele.`;
+}
 
 const fn = (name, description, properties = {}, required = []) => ({ type: "function", function: { name, description, parameters: { type: "object", properties, required } } });
 const S = (d) => ({ type: "string", description: d });
@@ -36,7 +42,8 @@ export const TOOL_DEFS = [
   fn("competencias_buscar", "Procura no catálogo de 280+ especialidades profissionais (Agency Agents) e carrega a metodologia da mais adequada para aplicar agora.", { assunto: S("assunto/tipo de especialista desejado"), carregar_id: S("id exato para carregar (opcional)") }, ["assunto"]),
   fn("tarefa_criar", "Delega trabalho de execução a um executor e acompanha em segundo plano. claude = Claude Code com a assinatura Claude Pro (programação, arquivos, pesquisa web, automação de navegador). claude_gratis = o mesmo Claude Code com modelos gratuitos do OmniRoute (use quando o Claude Pro estiver no limite ou para tarefas simples; o sistema troca sozinho quando detecta o limite). codex = Codex (segunda opinião, revisão, desenvolvimento alternativo). powershell = comando/script longo. Use para qualquer coisa que leve mais de ~20 s.", { executor: S("claude|claude_gratis|codex|powershell"), titulo: S("título curto"), objetivo: S("instrução completa e autossuficiente; para powershell, o script"), diretorio: S("pasta de trabalho (projeto)"), projeto: S("nome do projeto"), criterio: S("critério de aceitação verificável"), verificacao: S("comando PowerShell que prova que funcionou (ex.: npm test). Opcional mas recomendado. O executor recebe este comando: cite no objetivo todo arquivo que ele verifica"), agente: S("id do agente especialista do projeto (perfil em <diretorio>/agentes/<id>.md); opcional") }, ["executor", "objetivo"]),
   fn("plano_etapa", "Cria ou atualiza uma ETAPA do plano persistente de um projeto. O supervisor interno inicia sozinho cada etapa 'tarefa' quando todas as dependências estiverem concluídas, cobra o executor, roda a verificação e só então marca concluída. Use para projetos com várias etapas: quebre o trabalho em etapas verificáveis com dependências. tipo usuario = depende de ação/aprovação da CEO (nunca executa sozinha; com verificação, conclui quando ela passar). Para mudar só o estado (pendente, bloqueada, cancelada) informe codigo e estado.", { codigo: S("código único, ex.: TB-01-DADOS"), titulo: S("título curto"), tipo: S("tarefa|usuario"), projeto: S("nome do projeto"), diretorio: S("pasta de trabalho do projeto"), agente: S("id do agente especialista responsável (perfil em <diretorio>/agentes/<id>.md)"), executor: S("claude|claude_gratis|codex (padrão claude_gratis)"), objetivo: S("instrução completa e autossuficiente"), criterio: S("critério de aceitação verificável"), verificacao: S("comando PowerShell que prova a conclusão (código 0)"), depende: S("códigos das etapas das quais depende, separados por vírgula"), prioridade: N("menor = mais urgente (padrão 50)"), fase: S("fase do projeto"), estado: S("só para atualizar: pendente|bloqueada|cancelada") }, ["codigo"]),
-  fn("plano_listar", "Lista as etapas do plano (estado real, dependências, tarefa/evidência). Filtre por projeto.", { projeto: S("nome do projeto (opcional)") }),
+  fn("plano_importar", "Importa de uma vez as etapas de um arquivo JSON (lista de objetos com codigo, titulo, tipo, agente, executor, objetivo, criterio, verificacao, depende[], prioridade, fase) produzido por um executor. Use em projetos grandes: delegue o PLANEJAMENTO detalhado a um executor (que lê o documento inteiro) e importe o resultado. Tudo ou nada: se alguma etapa for inválida, nada é gravado e os problemas voltam para correção.", { arquivo: S("caminho do JSON"), projeto: S("nome do projeto"), diretorio: S("pasta do projeto") }, ["arquivo", "projeto", "diretorio"]),
+  fn("plano_listar","Lista as etapas do plano (estado real, dependências, tarefa/evidência). Filtre por projeto.", { projeto: S("nome do projeto (opcional)") }),
   fn("tarefa_status", "Mostra tarefas em andamento/recentes ou detalhes de uma tarefa (progresso, eventos, veredito).", { id: S("id da tarefa (opcional)") }),
   fn("tarefa_instruir", "Envia nova instrução a uma tarefa terminada/parada, continuando a MESMA sessão do executor (ex.: pedir correção).", { id: S("id"), mensagem: S("instrução") }, ["id", "mensagem"]),
   fn("tarefa_cancelar", "Cancela uma tarefa.", { id: S("id") }, ["id"]),
@@ -71,6 +78,7 @@ function categoria(name, a) {
     case "tarefa_criar": return a.executor === "powershell" ? (commandRisk(a.objetivo) === "alto" ? "comandos_risco" : "comandos") : "executores";
     case "tarefa_instruir": case "tarefa_cancelar": case "app_alterar": case "plano_etapa": return "executores";
     case "plano_listar": return "memoria";
+    case "plano_importar": return "executores";
     case "app_versoes": return a.reverter ? "seguranca" : "memoria";
     case "powershell": { const r = commandRisk(a.comando); return r === "alto" ? "comandos_risco" : r === "medio" ? "comandos" : "leitura"; }
     case "arquivo_ler": case "processos": return "leitura";
@@ -182,8 +190,20 @@ async function run(name, a, ctx) {
       // atualização parcial: mantém o que já estava definido (o upsert do plano regrava todos os campos)
       const base = existente ? Object.fromEntries(["titulo", "fase", "prioridade", "depende", "executor", "objetivo", "criterio", "verificacao", "max_tentativas", "projeto", "diretorio", "agente"].map(k => [k, existente[k]])) : {};
       const novo = Object.fromEntries(Object.entries(a).filter(([k, v]) => v !== undefined && v !== "" && k !== "estado" && k !== "codigo"));
-      const e = adicionarEtapa({ ...base, ...novo, tipo, codigo, diretorio: novo.diretorio ? resolverPasta(novo.diretorio) : base.diretorio || "" });
-      return `etapa ${e.codigo} ${existente ? "atualizada" : "criada"}: ${e.titulo || ""} [${e.tipo}, estado real ${e.estado}, depende de ${e.depende}, agente ${e.agente || "-"}, executor ${e.executor}]. O supervisor do plano inicia sozinho quando as dependências estiverem concluídas.`;
+      const def = { ...base, ...novo, tipo, codigo, diretorio: novo.diretorio ? resolverPasta(novo.diretorio) : base.diretorio || "" };
+      const probs = validarEtapa(def);
+      if (probs.length) return `ERRO: etapa ${codigo} NÃO gravada: ${probs.join("; ")}. Corrija e chame plano_etapa de novo.`;
+      const e = adicionarEtapa(def);
+      return `etapa ${e.codigo} ${existente ? "atualizada" : "criada"}: ${e.titulo || ""} [${e.tipo}, estado real ${e.estado}, depende de ${e.depende}, agente ${e.agente || "-"}, executor ${e.executor}]. ${avisoExecutaveis(e.projeto)}`;
+    }
+    case "plano_importar": {
+      const arq = resolverPasta(a.arquivo || "");
+      if (!arq || !fs.existsSync(arq)) return "ERRO: arquivo não encontrado: " + (a.arquivo || "(vazio)");
+      let lista; try { lista = JSON.parse(fs.readFileSync(arq, "utf8")); } catch (e) { return "ERRO: JSON inválido em " + arq + ": " + e.message; }
+      if (lista && !Array.isArray(lista) && Array.isArray(lista.etapas)) lista = lista.etapas;
+      const dir = a.diretorio ? resolverPasta(a.diretorio) : "";
+      const gravadas = importarPlano(lista, { projeto: a.projeto || "", diretorio: dir });
+      return `${gravadas.length} etapa(s) importada(s) de ${arq}: ${gravadas.map(e => e.codigo).join(", ")}. ${avisoExecutaveis(a.projeto || gravadas[0]?.projeto)}`;
     }
     case "plano_listar": {
       const lista = listarPlano().filter(e => !a.projeto || String(e.projeto || "").toLowerCase() === String(a.projeto).toLowerCase());
