@@ -19,6 +19,8 @@ import { notify } from "./notify.js";
 import { listarCapacidades, testarCapacidade, CATALOGO, listarModelos } from "./capacidades.js";
 import { iniciarAlteracao, listAutodev, reverter } from "./autodev.js";
 import { mcpTools, mcpCall } from "./mcp.js";
+import { adicionarEtapa, atualizarEtapa, obterEtapa, listarPlano } from "./plano.js";
+const resolverPasta = d => pc.resolvePath ? pc.resolvePath(d) : d;
 
 const fn = (name, description, properties = {}, required = []) => ({ type: "function", function: { name, description, parameters: { type: "object", properties, required } } });
 const S = (d) => ({ type: "string", description: d });
@@ -32,7 +34,9 @@ export const TOOL_DEFS = [
   fn("projetos_listar", "Lista todos os projetos da empresa com status, objetivo, próximo passo e caminho.", {}),
   fn("projeto_atualizar", "Cria ou atualiza um projeto.", { nome: S("nome"), status: S("status atual real"), objetivo: S("objetivo"), proximo_passo: S("próxima ação"), caminho: S("pasta no PC"), prioridade: N("1=baixa, 2=média, 3=alta"), prazo: S("prazo (AAAA-MM-DD)"), descricao: S("descrição") }, ["nome"]),
   fn("competencias_buscar", "Procura no catálogo de 280+ especialidades profissionais (Agency Agents) e carrega a metodologia da mais adequada para aplicar agora.", { assunto: S("assunto/tipo de especialista desejado"), carregar_id: S("id exato para carregar (opcional)") }, ["assunto"]),
-  fn("tarefa_criar", "Delega trabalho de execução a um executor e acompanha em segundo plano. claude = Claude Code com a assinatura Claude Pro (programação, arquivos, pesquisa web, automação de navegador). claude_gratis = o mesmo Claude Code com modelos gratuitos do OmniRoute (use quando o Claude Pro estiver no limite ou para tarefas simples; o sistema troca sozinho quando detecta o limite). codex = Codex (segunda opinião, revisão, desenvolvimento alternativo). powershell = comando/script longo. Use para qualquer coisa que leve mais de ~20 s.", { executor: S("claude|claude_gratis|codex|powershell"), titulo: S("título curto"), objetivo: S("instrução completa e autossuficiente; para powershell, o script"), diretorio: S("pasta de trabalho (projeto)"), projeto: S("nome do projeto"), criterio: S("critério de aceitação verificável"), verificacao: S("comando PowerShell que prova que funcionou (ex.: npm test). Opcional mas recomendado") }, ["executor", "objetivo"]),
+  fn("tarefa_criar", "Delega trabalho de execução a um executor e acompanha em segundo plano. claude = Claude Code com a assinatura Claude Pro (programação, arquivos, pesquisa web, automação de navegador). claude_gratis = o mesmo Claude Code com modelos gratuitos do OmniRoute (use quando o Claude Pro estiver no limite ou para tarefas simples; o sistema troca sozinho quando detecta o limite). codex = Codex (segunda opinião, revisão, desenvolvimento alternativo). powershell = comando/script longo. Use para qualquer coisa que leve mais de ~20 s.", { executor: S("claude|claude_gratis|codex|powershell"), titulo: S("título curto"), objetivo: S("instrução completa e autossuficiente; para powershell, o script"), diretorio: S("pasta de trabalho (projeto)"), projeto: S("nome do projeto"), criterio: S("critério de aceitação verificável"), verificacao: S("comando PowerShell que prova que funcionou (ex.: npm test). Opcional mas recomendado. O executor recebe este comando: cite no objetivo todo arquivo que ele verifica"), agente: S("id do agente especialista do projeto (perfil em <diretorio>/agentes/<id>.md); opcional") }, ["executor", "objetivo"]),
+  fn("plano_etapa", "Cria ou atualiza uma ETAPA do plano persistente de um projeto. O supervisor interno inicia sozinho cada etapa 'tarefa' quando todas as dependências estiverem concluídas, cobra o executor, roda a verificação e só então marca concluída. Use para projetos com várias etapas: quebre o trabalho em etapas verificáveis com dependências. tipo usuario = depende de ação/aprovação da CEO (nunca executa sozinha; com verificação, conclui quando ela passar). Para mudar só o estado (pendente, bloqueada, cancelada) informe codigo e estado.", { codigo: S("código único, ex.: TB-01-DADOS"), titulo: S("título curto"), tipo: S("tarefa|usuario"), projeto: S("nome do projeto"), diretorio: S("pasta de trabalho do projeto"), agente: S("id do agente especialista responsável (perfil em <diretorio>/agentes/<id>.md)"), executor: S("claude|claude_gratis|codex (padrão claude_gratis)"), objetivo: S("instrução completa e autossuficiente"), criterio: S("critério de aceitação verificável"), verificacao: S("comando PowerShell que prova a conclusão (código 0)"), depende: S("códigos das etapas das quais depende, separados por vírgula"), prioridade: N("menor = mais urgente (padrão 50)"), fase: S("fase do projeto"), estado: S("só para atualizar: pendente|bloqueada|cancelada") }, ["codigo"]),
+  fn("plano_listar", "Lista as etapas do plano (estado real, dependências, tarefa/evidência). Filtre por projeto.", { projeto: S("nome do projeto (opcional)") }),
   fn("tarefa_status", "Mostra tarefas em andamento/recentes ou detalhes de uma tarefa (progresso, eventos, veredito).", { id: S("id da tarefa (opcional)") }),
   fn("tarefa_instruir", "Envia nova instrução a uma tarefa terminada/parada, continuando a MESMA sessão do executor (ex.: pedir correção).", { id: S("id"), mensagem: S("instrução") }, ["id", "mensagem"]),
   fn("tarefa_cancelar", "Cancela uma tarefa.", { id: S("id") }, ["id"]),
@@ -65,7 +69,8 @@ function categoria(name, a) {
   switch (name) {
     case "memoria_buscar": case "memoria_salvar": case "memoria_corrigir": case "projetos_listar": case "projeto_atualizar": case "competencias_buscar": case "tarefa_status": case "capacidades": case "recursos_pc": case "automacao_listar": case "notificar": return "memoria";
     case "tarefa_criar": return a.executor === "powershell" ? (commandRisk(a.objetivo) === "alto" ? "comandos_risco" : "comandos") : "executores";
-    case "tarefa_instruir": case "tarefa_cancelar": case "app_alterar": return "executores";
+    case "tarefa_instruir": case "tarefa_cancelar": case "app_alterar": case "plano_etapa": return "executores";
+    case "plano_listar": return "memoria";
     case "app_versoes": return a.reverter ? "seguranca" : "memoria";
     case "powershell": { const r = commandRisk(a.comando); return r === "alto" ? "comandos_risco" : r === "medio" ? "comandos" : "leitura"; }
     case "arquivo_ler": case "processos": return "leitura";
@@ -160,8 +165,30 @@ async function run(name, a, ctx) {
       return `MELHOR CORRESPONDÊNCIA CARREGADA: ${s.nome} (${s.divisao})\n${s.texto}\n\nOUTRAS OPÇÕES (use carregar_id): ${lista.slice(1).map(x => `${x.id} — ${x.nome}`).join("; ")}`;
     }
     case "tarefa_criar": {
-      const t = createTask({ executor: a.executor, titulo: a.titulo, objetivo: a.objetivo, diretorio: a.diretorio, projeto: a.projeto, criterio: a.criterio, verificacao: a.verificacao, origem: ctx.origem || "gestor" });
+      const t = createTask({ executor: a.executor, titulo: a.titulo, objetivo: a.objetivo, diretorio: a.diretorio, projeto: a.projeto, criterio: a.criterio, verificacao: a.verificacao, agente: a.agente, origem: ctx.origem || "gestor" });
       return t.duplicada ? `Já existe tarefa igual em andamento: ${t.id} (estado real: ${t.estado}).` : `Tarefa ${t.id} registrada (${t.executor}). Estado real agora: NA FILA — o executor ainda NÃO recebeu nem começou. O sistema avisa quando ela for enviada, recebida, executada e verificada. Diga à CEO só isso: que está registrada e na fila.`;
+    }
+    case "plano_etapa": {
+      const codigo = String(a.codigo || "").trim();
+      if (!codigo) return "informe o código da etapa";
+      const existente = obterEtapa(codigo);
+      const soEstado = existente && a.estado && !a.objetivo && !a.titulo && !a.verificacao && !a.depende;
+      if (soEstado) {
+        const e = atualizarEtapa(codigo, { estado: a.estado, motivo: a.motivo || "alterado pelo Gestor" });
+        return `etapa ${codigo}: estado real agora ${e.estado}`;
+      }
+      const tipo = a.tipo || existente?.tipo || "tarefa";
+      if (!["tarefa", "usuario"].includes(tipo)) return "tipo inválido: use tarefa ou usuario (alterações do próprio app usam app_alterar)";
+      // atualização parcial: mantém o que já estava definido (o upsert do plano regrava todos os campos)
+      const base = existente ? Object.fromEntries(["titulo", "fase", "prioridade", "depende", "executor", "objetivo", "criterio", "verificacao", "max_tentativas", "projeto", "diretorio", "agente"].map(k => [k, existente[k]])) : {};
+      const novo = Object.fromEntries(Object.entries(a).filter(([k, v]) => v !== undefined && v !== "" && k !== "estado" && k !== "codigo"));
+      const e = adicionarEtapa({ ...base, ...novo, tipo, codigo, diretorio: novo.diretorio ? resolverPasta(novo.diretorio) : base.diretorio || "" });
+      return `etapa ${e.codigo} ${existente ? "atualizada" : "criada"}: ${e.titulo || ""} [${e.tipo}, estado real ${e.estado}, depende de ${e.depende}, agente ${e.agente || "-"}, executor ${e.executor}]. O supervisor do plano inicia sozinho quando as dependências estiverem concluídas.`;
+    }
+    case "plano_listar": {
+      const lista = listarPlano().filter(e => !a.projeto || String(e.projeto || "").toLowerCase() === String(a.projeto).toLowerCase());
+      if (!lista.length) return a.projeto ? `nenhuma etapa do projeto "${a.projeto}"` : "plano vazio";
+      return lista.map(e => `${e.codigo} [${e.estado}] ${e.titulo || ""}${e.agente ? " (agente " + e.agente + ")" : ""} depende ${e.depende}${e.ref ? " ref " + e.ref : ""}${e.motivo ? " — " + String(e.motivo).slice(0, 120) : ""}`).join("\n");
     }
     case "tarefa_status": {
       if (a.id) {

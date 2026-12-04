@@ -28,7 +28,7 @@ export function lerPublicacao() {
 
 const TIPOS = ["autodev", "tarefa", "usuario"];
 const ESTADOS = ["pendente", "executando", "concluida", "aguardando_usuario", "bloqueada", "cancelada"];
-const CAMPOS_DEF = ["titulo", "fase", "prioridade", "depende", "tipo", "executor", "objetivo", "criterio", "verificacao", "max_tentativas"];
+const CAMPOS_DEF = ["titulo", "fase", "prioridade", "depende", "tipo", "executor", "objetivo", "criterio", "verificacao", "max_tentativas", "projeto", "diretorio", "agente"];
 
 db.exec(`CREATE TABLE IF NOT EXISTS plano (
   codigo TEXT PRIMARY KEY,
@@ -52,7 +52,13 @@ db.exec(`CREATE TABLE IF NOT EXISTS plano (
   concluido INTEGER DEFAULT 0
 );`);
 
-const linha = codigo => db.prepare("SELECT * FROM plano WHERE codigo=?").get(codigo);
+// Etapas de projetos (não só do próprio app): pasta de trabalho, projeto e agente especialista.
+// Etapas antigas ficam com '' e continuam funcionando como antes.
+for (const col of ["projeto", "diretorio", "agente"]) {
+  try { db.exec(`ALTER TABLE plano ADD COLUMN ${col} TEXT DEFAULT ''`); } catch {}
+}
+
+const linha = codigo =>db.prepare("SELECT * FROM plano WHERE codigo=?").get(codigo);
 const upd = (codigo, campos) => {
   const keys = Object.keys(campos);
   db.prepare(`UPDATE plano SET ${keys.map(k => k + "=?").join(",")}, atualizado=? WHERE codigo=?`).run(...keys.map(k => campos[k]), now(), codigo);
@@ -98,7 +104,11 @@ export function adicionarEtapa(e = {}) {
     criterio: String(e.criterio || "").slice(0, 4000),
     verificacao: String(e.verificacao || "").slice(0, 2000),
     max_tentativas: Math.max(1, Math.round(+e.max_tentativas || 3)),
+    projeto: String(e.projeto || "").slice(0, 120),
+    diretorio: String(e.diretorio || "").slice(0, 400),
+    agente: String(e.agente || "").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 60),
   };
+  if (def.diretorio && !fs.existsSync(def.diretorio)) throw new Error("diretório da etapa não existe: " + def.diretorio);
   const existente = linha(codigo);
   if (!existente) {
     db.prepare(`INSERT INTO plano(codigo,${CAMPOS_DEF.join(",")},estado,criado,atualizado) VALUES(?,${CAMPOS_DEF.map(() => "?").join(",")},'pendente',?,?)`)
@@ -277,7 +287,7 @@ async function iniciarEtapa(e, dep, reprovadasDoTick = null) {
       mudarEstado(e.codigo, "executando", { ref: r.id, motivo: "" }, `autodev ${r.id} iniciado`);
       audit("plano", "etapa_iniciada", `${e.codigo} → autodev ${r.id}`);
     } else {
-      const t = dep.createTask({ executor: e.executor || "claude_gratis", titulo: e.titulo || e.codigo, objetivo: e.objetivo || e.titulo || e.codigo, criterio: e.criterio || "", verificacao: e.verificacao || "", origem: "plano" });
+      const t = dep.createTask({ executor: e.executor || "claude_gratis", titulo: e.titulo || e.codigo, objetivo: e.objetivo || e.titulo || e.codigo, criterio: e.criterio || "", verificacao: e.verificacao || "", origem: "plano", diretorio: e.diretorio || "", projeto: e.projeto || "", agente: e.agente || "" });
       mudarEstado(e.codigo, "executando", { ref: t.id, motivo: "" }, `tarefa ${t.id} iniciada`);
       audit("plano", "etapa_iniciada", `${e.codigo} → tarefa ${t.id}`);
     }
