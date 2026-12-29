@@ -28,9 +28,9 @@ export async function notify(titulo, texto, { tipo = "info", chave = "", push = 
   const rec = db.prepare("SELECT id FROM notifications WHERE chave=? AND criado>?").get(k, now() - 10 * 60e3);
   if (rec) return { suprimida: true };
   db.prepare("INSERT INTO notifications(titulo,texto,tipo,chave,criado) VALUES(?,?,?,?,?)").run(titulo, texto, tipo, k, now());
-  bus.emit("notification", { titulo, texto, tipo });
+  bus.emit("notification", { titulo, texto, tipo, chave: k });
   if (!push) return { ok: true, push: 0 };
-  const subs = db.prepare("SELECT * FROM push_subs").all();
+  const subs = db.prepare("SELECT s.* FROM push_subs s LEFT JOIN devices d ON d.id=s.device WHERE s.device='' OR s.device='local' OR d.revogado=0").all();
   let enviados = 0;
   await Promise.all(subs.map(async s => {
     try {

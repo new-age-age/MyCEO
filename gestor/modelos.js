@@ -32,7 +32,7 @@ export async function modelosGratis({ fetchImpl = globalThis.fetch, baseUrl = BA
   }
 
   try {
-    const resp = await fetchImpl(baseUrl + "/api/v1/combos");
+    const resp = await fetchImpl(baseUrl + "/api/v1/combos", { signal: AbortSignal.timeout(5000) });
     if (!resp || !resp.ok) throw new Error(`HTTP ${resp?.status ?? "sem resposta"}`);
     const dados = await resp.json();
     const combo = (dados?.data || []).find(c => c.name === "gratis");

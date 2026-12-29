@@ -6,7 +6,7 @@
 // Ideia de "nível de confiança" (usuario/auto/revisada) adaptada do OpenJarvis:
 // fatos extraídos automaticamente não viram instrução permanente sem revisão.
 // ============================================================
-import { db, now, ftsQuery, uid } from "./db.js";
+import { db, now, ftsQuery, uid, getSetting, setSetting } from "./db.js";
 
 // ---------- Categorias ----------
 // O que o sistema sabe classificar e recuperar. Nenhuma memória fora desta
@@ -33,7 +33,7 @@ export function addMemory({ texto, categoria = "fato", projeto = "", importancia
   categoria = normalizarCategoria(categoria);
   // dedupe simples: mesmo texto normalizado → atualiza
   const norm = texto.toLowerCase().replace(/\s+/g, " ");
-  const dup = db.prepare("SELECT id FROM memories WHERE lower(texto)=?").get(norm);
+  const dup=db.prepare("SELECT id FROM memories WHERE projeto=? AND categoria=? AND (lower(texto)=? OR texto=?)").get(projeto||"",categoria,norm,texto);
   if (dup) {
     db.prepare("UPDATE memories SET importancia=max(importancia,?), atualizado=? WHERE id=?").run(importancia, now(), dup.id);
     return { id: dup.id, duplicada: true };
@@ -230,24 +230,15 @@ export function registrarAprendizadoTarefa(tarefa) {
   const t = tarefa || {};
   const estado = String(t.estado || "");
   const tentativas = Number(t.tentativas || 0);
-  const concludedOk = estado === "concluida" || /APROVADO/i.test(String(t.veredito || ""));
-  if (!concludedOk) return null;
-  // a tarefa já falhou antes? (tentativa > 1, estado anterior 'falhou' ou evento de reprovação)
-  let jaFalhou = tentativas > 1 || estado === "falhou" || /REPROVADO|falhou/i.test(String(t.veredito || ""));
-  let erroAnterior = "";
-  if (!jaFalhou && t.id) {
-    try {
-      const ev = db.prepare("SELECT texto FROM task_events WHERE task=? AND (tipo='revisao' OR tipo='estado') AND (texto LIKE '%REPROVADO%' OR texto LIKE '%→ falhou%' OR texto LIKE '%falhou%') ORDER BY id DESC LIMIT 3").all(t.id);
-      if (ev.length) { jaFalhou = true; erroAnterior = String(ev[0].texto || "").slice(0, 600); }
-    } catch {}
-  }
-  if (!jaFalhou) return null;
-  const erro = (String(t.veredito || "").match(/(?:REPROVADO|NÃO CONFIRMADO)[:\s]*(.{0,600})/i)?.[1] || erroAnterior || "falha anterior da tarefa").trim();
-  const solucao = String(t.resultado || t.progresso || "").trim().slice(0, 900) || "tarefa corrigida e verificada com sucesso";
-  try {
-    const r = registrarErroSolucao({ erro, solucao, projeto: String(t.projeto || ""), tarefa: String(t.id || ""), origem: "tarefa:" + (t.id || "") });
-    return r;
-  } catch { return null; }
+  if(estado!=="concluida" || !/^APROVADO\b/iu.test(String(t.veredito||'').trim()))return null;
+  const anterior=t.id && db.prepare(`SELECT texto FROM task_events WHERE task=?
+    AND tipo IN ('estado','revisao') AND (texto LIKE '%REPROVADO%' OR texto LIKE '%falhou%')
+    ORDER BY id DESC LIMIT 1`).get(t.id);
+  if(!anterior && tentativas<2)return null;
+  const solucao=String(t.resultado||'').trim().slice(0,900);
+  if(!solucao || !t.id)return null;
+  const erro=String(anterior?.texto||'Nova tentativa após execução sem confirmação').slice(0,600);
+  return registrarErroSolucao({erro,solucao,projeto:String(t.projeto||''),tarefa:t.id,origem:'tarefa:'+t.id});
 }
 
 // ---------- Projetos ----------
@@ -304,7 +295,7 @@ export function searchHistory(q, limite = 6) {
   if (!fq) return [];
   try {
     return db.prepare(`SELECT m.id, m.papel, m.texto, m.criado FROM messages_fts f JOIN messages m ON m.id=f.rowid
-      WHERE messages_fts MATCH ? ORDER BY bm25(messages_fts) LIMIT ?`).all(fq, limite);
+      WHERE messages_fts MATCH ? AND m.conversa NOT GLOB 'empresa_*' AND m.conversa NOT GLOB 'auto_*' AND m.conversa<>'direcao_empresas' ORDER BY bm25(messages_fts) LIMIT ?`).all(fq, limite);
   } catch { return []; }
 }
 export function setSummary(conversa, resumo, ateId) {
@@ -317,4 +308,35 @@ export function seedIfEmpty(seed) {
   if (n === 0) for (const p of seed.projetos || []) upsertProject(p);
   const m = db.prepare("SELECT count(*) AS n FROM memories").get().n;
   if (m === 0) for (const f of seed.memorias || []) addMemory(f);
+}
+
+// A fila guarda referências. Nunca copia falas nem reprocessa o histórico de rotinas.
+db.exec(`CREATE TABLE IF NOT EXISTS manutencao_memoria(
+  conversa TEXT PRIMARY KEY, ate INTEGER NOT NULL, tentativas INTEGER NOT NULL DEFAULT 0,
+  proxima INTEGER NOT NULL DEFAULT 0, erro TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS revisao_memoria(
+  conversa TEXT NOT NULL, ate INTEGER NOT NULL, motivo TEXT NOT NULL, criado INTEGER NOT NULL,
+  PRIMARY KEY(conversa,ate)
+);`);
+export function solicitarManutencao(conversa) {
+  if(/^(auto_|empresa_|direcao_empresas$)/.test(conversa))return;
+  const ate=db.prepare("SELECT MAX(id) id FROM messages WHERE conversa=?").get(conversa).id;
+  if(!ate)return;
+  db.prepare(`INSERT INTO manutencao_memoria(conversa,ate) VALUES(?,?)
+    ON CONFLICT(conversa) DO UPDATE SET ate=max(ate,excluded.ate),proxima=CASE WHEN tentativas=0 THEN 0 ELSE proxima END`).run(conversa,ate);
+}
+export function loteFatos(conversa,chave,ate,fatos) {
+  db.exec("SAVEPOINT lote_fatos");
+  try {
+    if(Number(getSetting(chave,0))>=ate){db.exec("RELEASE lote_fatos");return 0}
+    let n=0;
+    for(const f of fatos) {
+      const r=addMemory({...f,confianca:'auto',origem:'extracao:'+conversa});
+      if(!r.duplicada)n++;
+    }
+    setSetting(chave,ate);
+    db.exec("RELEASE lote_fatos");
+    return n;
+  }catch(e){db.exec("ROLLBACK TO lote_fatos; RELEASE lote_fatos");throw e}
 }

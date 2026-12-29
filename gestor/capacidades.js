@@ -14,7 +14,7 @@ import { spawn, execFile } from "child_process";
 import { db, now, audit } from "./db.js";
 import * as pc from "./pc.js";
 import { notify } from "./notify.js";
-import { penalizar } from "./llm.js";
+import {llmConfig,responderVozLocal} from './llm.js';
 
 db.exec(`CREATE TABLE IF NOT EXISTS modelos (
   nome TEXT PRIMARY KEY, provedor TEXT, tipo TEXT DEFAULT 'texto', ferramentas INTEGER DEFAULT 1, estado TEXT, latencia_ms INTEGER,
@@ -65,33 +65,11 @@ export const CATALOGO = [
       const ok = r.saida.includes(`conteudo=[${n}`);
       return { ok, evidencia: ok ? `texto digitado pela automação e salvo pelo app: ${r.saida.slice(0, 120)}` : `não comprovado: ${(r.saida + " " + r.erro).replace(/\s+/g, " ").slice(0, 220)}` };
     } },
-  { nome: "omniroute", finalidade: "Roteador de modelos gratuitos (cérebro do Gestor e claude_gratis)", local: "%APPDATA%\\npm\\omniroute", execucao: "http://127.0.0.1:20128", custos: "gratuito (cotas dos provedores)", alternativas: "FCC (porta 8082)",
-    teste: async () => { const r = await http("http://127.0.0.1:20128/v1/models", { headers: { authorization: "Bearer local-omniroute" } }); return { ok: r.status > 0 && r.status < 500, evidencia: `servidor responde na porta 20128 (HTTP ${r.status})` + (r.erro ? " " + r.erro : "") }; } },
-  { nome: "modelo_cerebro", finalidade: "Modelos de IA gratuitos respondendo de verdade agora (via OmniRoute); mede cada um e reordena a fila", execucao: "llm.js + catálogo de modelos", custos: "gratuito (cotas dos provedores)",
-    teste: async () => {
-      const cfg = JSON.parse(fs.readFileSync(path.join(RAIZ, "config.json"), "utf8")).gestor?.llm || {};
-      const todos = [...new Set([...(cfg.modelos || []), ...(cfg.modelosVoz || [])])];
-      const res = await Promise.all(todos.map(async m => {
-        const n = Math.floor(Math.random() * 90) + 10, t0 = Date.now();
-        const r = await http((cfg.baseUrl || "http://127.0.0.1:20128/v1") + "/chat/completions", { method: "POST", headers: { "content-type": "application/json", authorization: "Bearer " + (cfg.apiKey || "") }, body: JSON.stringify({ model: m, max_tokens: 400, messages: [{ role: "user", content: `Responda só o número: ${n}+1` }] }) }, 45000);
-        const ms = Date.now() - t0;
-        const ok = r.status === 200 && r.texto.includes(String(n + 1));
-        let erro = ""; if (!ok) { try { erro = JSON.parse(r.texto).error?.code || JSON.parse(r.texto).error?.message || ""; } catch {} erro = (erro || ("HTTP " + r.status + (r.erro ? " " + r.erro : ""))).slice(0, 120); }
-        const estado = !ok ? (r.status === 429 ? "cota esgotada" : "indisponível") : ms > 15000 ? "lento" : "ok";
-        db.prepare(`INSERT INTO modelos(nome,provedor,estado,latencia_ms,erro,ultimo_teste,sucessos,falhas) VALUES(?,?,?,?,?,?,?,?)
-          ON CONFLICT(nome) DO UPDATE SET estado=excluded.estado, latencia_ms=excluded.latencia_ms, erro=excluded.erro, ultimo_teste=excluded.ultimo_teste, sucessos=sucessos+excluded.sucessos, falhas=falhas+excluded.falhas`)
-          .run(m, m.split("/")[0], estado, ms, erro, now(), ok ? 1 : 0, ok ? 0 : 1);
-        // fila inteligente: indisponível/cota → fim da fila por 30 min; lento → 10 min
-        if (estado !== "ok") penalizar(m, estado === "lento" ? 10 * 60e3 : 30 * 60e3);
-        return { m, estado, ms, erro };
-      }));
-      const bons = res.filter(r => r.estado === "ok");
-      return { ok: bons.length > 0, evidencia: res.map(r => `${r.m.split("/").pop()}: ${r.estado}${r.estado === "ok" || r.estado === "lento" ? " " + (r.ms / 1000).toFixed(1) + "s" : " (" + r.erro + ")"}`).join("; "), versao: bons[0]?.m || "" };
-    } },
+  { nome: "omniroute", finalidade: "Rota removida por decisao da usuaria", custos: "nao utilizada", desativada: true, teste: async () => ({ok:false,evidencia:"OmniRoute desativado; nenhum acesso efetuado"}) },
+  {nome:'modelo_cerebro',finalidade:'Cálculo pelo modelo local',execucao:'llama.cpp',custos:'CPU',teste:async()=>{const c=llmConfig().vozLocal;if(!c?.enabled||!c.binary||!/^http:\/\/127\.0\.0\.1:\d+\/v1$/.test(c.baseUrl))throw Error('Verifique modelo local'); const n=crypto.randomInt(10,80);const s=await responderVozLocal([{role:'user',content:'Responda apenas o número: '+n+' + 1'}],undefined,{max:10});return {ok:s.trim()===String(n+1),versao:c.model,evidencia:c.model+' teste aritmético: '+s}}},
   { nome: "claude_code", finalidade: "Executor Claude Code (assinatura Claude Pro)", execucao: "tarefa_criar executor=claude", custos: "assinatura existente (limites do plano)", alternativas: "claude_gratis, codex",
     teste: async () => { const v = await sh("claude", ["--version"]); const a = await sh("claude", ["auth", "status"], 20000, pc.cleanEnv()); const logado = /logged in|authenticated|subscription|pro|max|email/i.test(a.saida + a.erro) && !/not logged|no auth/i.test(a.saida + a.erro); return { ok: v.ok && logado, evidencia: `${v.saida} | auth: ${(a.saida || a.erro).replace(/\S+@\S+/g, "<email>").slice(0, 120)}`, versao: v.saida }; } },
-  { nome: "claude_gratis", finalidade: "Claude Code com modelos gratuitos do OmniRoute (fallback quando o Claude Pro atinge o limite)", execucao: "tarefa_criar executor=claude_gratis", custos: "gratuito (cotas)", alternativas: "codex",
-    teste: async () => { const r = await http("http://127.0.0.1:20128/v1/messages", { method: "POST", headers: { "content-type": "application/json", "x-api-key": "local-omniroute", "anthropic-version": "2023-06-01" }, body: JSON.stringify({ model: "gratis", max_tokens: 20, messages: [{ role: "user", content: "Responda só: ok" }] }) }, 60000); return { ok: r.status === 200 && /ok/i.test(r.texto), evidencia: `combo "gratis" pela API Anthropic do OmniRoute: HTTP ${r.status}` }; } },
+  { nome: "claude_gratis", finalidade: "Executor legado dependente de OmniRoute, indisponivel", custos:"nao utilizado", alternativas:"powershell, gemma local", desativada:true, teste:async()=>({ok:false,evidencia:"Rota legada desativada; nenhum acesso efetuado"}) },
   { nome: "codex", finalidade: "Executor Codex (ChatGPT Plus) — canal autorizado de comunicação com o ChatGPT", execucao: "tarefa_criar executor=codex", custos: "assinatura existente (limites do plano)", alternativas: "claude, claude_gratis",
     teste: async () => { const v = await sh("codex", ["--version"]); const l = await sh("codex", ["login", "status"], 20000); return { ok: v.ok && /logged in/i.test(l.saida + l.erro), evidencia: `${v.saida} | ${(l.saida || l.erro).replace(/\S+@\S+/g, "<email>").slice(0, 100)}`, versao: v.saida }; } },
   { nome: "tailscale", finalidade: "Acesso remoto privado (celular → PC), sem expor portas à internet", execucao: "tailscale serve 443 → 127.0.0.1:3777", custos: "gratuito",
@@ -111,12 +89,12 @@ export const CATALOGO = [
 ];
 
 function salvar(c, r) {
-  const estado = r.ok ? "funcional" : "falhou";
+  const estado = c.desativada ? "desativada" : r.ok ? "funcional" : "falhou";
   db.prepare(`INSERT INTO capabilities(nome,finalidade,versao,local,execucao,permissoes,estado,ultimo_teste,resultado,evidencia,limitacoes,custos,alternativas,periodica)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(nome) DO UPDATE SET finalidade=excluded.finalidade, versao=CASE WHEN excluded.versao!='' THEN excluded.versao ELSE versao END,
     local=excluded.local, execucao=excluded.execucao, permissoes=excluded.permissoes, estado=excluded.estado, ultimo_teste=excluded.ultimo_teste, resultado=excluded.resultado,
     evidencia=excluded.evidencia, limitacoes=excluded.limitacoes, custos=excluded.custos, alternativas=excluded.alternativas, periodica=excluded.periodica`)
-    .run(c.nome, c.finalidade, r.versao || "", c.local || "", c.execucao || "", c.permissoes || "", estado, now(), r.ok ? "passou" : "falhou", String(r.evidencia || "").slice(0, 600), c.limitacoes || "", c.custos || "", c.alternativas || "", c.periodica === 0 ? 0 : 1);
+    .run(c.nome, c.finalidade, r.versao || "", c.local || "", c.execucao || "", c.permissoes || "", estado, now(), c.desativada ? "desativada" : r.ok ? "passou" : "falhou", String(r.evidencia || "").slice(0, 600), c.limitacoes || "", c.custos || "", c.alternativas || "", c.periodica === 0 ? 0 : 1);
 }
 
 export async function testarCapacidade(nome) {
@@ -128,7 +106,7 @@ export async function testarCapacidade(nome) {
   catch (e) { r = { ok: false, evidencia: "erro no teste: " + e.message }; }
   const antes = db.prepare("SELECT estado FROM capabilities WHERE nome=?").get(nome)?.estado;
   salvar(c, r);
-  if (antes && antes !== (r.ok ? "funcional" : "falhou")) audit("capacidades", "estado_mudou", `${nome}: ${antes} → ${r.ok ? "funcional" : "falhou"} (${String(r.evidencia).slice(0, 200)})`);
+  if (antes && antes !== (c.desativada ? "desativada" : r.ok ? "funcional" : "falhou")) audit("capacidades", "estado_mudou", `${nome}: ${antes} → ${r.ok ? "funcional" : "falhou"} (${String(r.evidencia).slice(0, 200)})`);
   return { nome, ok: r.ok, evidencia: r.evidencia };
 }
 export async function testarTodas({ incluirNaoPeriodicas = false } = {}) {
@@ -142,7 +120,7 @@ export function listarCapacidades() { return db.prepare("SELECT * FROM capabilit
 export function resumoCapacidades() {
   const caps = listarCapacidades();
   if (!caps.length) return "(catálogo ainda não testado)";
-  return caps.map(c => `${c.nome}: ${c.estado === "funcional" ? "FUNCIONAL" : c.estado === "nao_testada" ? "NÃO TESTADA" : "FALHOU"} (teste ${c.ultimo_teste ? new Date(c.ultimo_teste).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "nunca"})`).join("; ");
+  return caps.map(c => `${c.nome}: ${c.estado === "desativada" ? "DESATIVADA" : c.estado === "funcional" ? "FUNCIONAL" : c.estado === "nao_testada" ? "NÃO TESTADA" : "FALHOU"} (teste ${c.ultimo_teste ? new Date(c.ultimo_teste).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "nunca"})`).join("; ");
 }
 
 // ---------- MONITOR (sem IA): saúde dos serviços, recursos e tarefas ----------
@@ -174,23 +152,7 @@ function resolvido(chave, descricao) {
 
 export async function cicloMonitor() {
   const rel = [];
-  // 1) OmniRoute (cérebro)
-  // Vivo = qualquer resposta HTTP < 500. /v1/models exige chave própria e responde 401 com o servidor
-  // saudável: exigir 200 gerou 388 "religamentos" falsos (05/12/2026), todos inúteis (porta ocupada).
-  const o = await http("http://127.0.0.1:20128/v1/models", { headers: { authorization: "Bearer local-omniroute" } }, 8000);
-  if (o.status > 0 && o.status < 500) resolvido("omniroute", "OmniRoute voltou a responder");
-  else { rel.push("omniroute fora do ar"); await problema("omniroute", `OmniRoute (cérebro do Gestor) não responde na porta 20128 (${o.status ? "HTTP " + o.status : "sem resposta"})`, async () => {
-    // Processo TRAVADO ainda segura a porta: Start-Process falharia com "port in use". Encerra o dono da
-    // porta (só se for node/omniroute) e então religa pelo método já comprovado no vigia.
-    const omni = path.join(process.env.APPDATA || "", "npm", "omniroute.cmd").replace(/'/g, "''");
-    const r = await pc.runPS(`$c = Get-NetTCPConnection -LocalPort 20128 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
-$msg = 'porta livre'
-if ($c) { $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
-  if ($p -and $p.ProcessName -match 'node|omniroute') { Stop-Process -Id $p.Id -Force; Start-Sleep -Seconds 2; $msg = "processo travado $($p.Id) encerrado" } else { $msg = "porta ocupada por $($p.ProcessName); não encerrado" } }
-Start-Process -FilePath '${omni}' -ArgumentList 'serve','--daemon','--no-open','--no-tray' -WindowStyle Hidden
-Write-Output $msg`, { timeoutMs: 40000 });
-    return r.ok ? `religando OmniRoute (${String(r.saida || "").trim().slice(0, 80)})` : "falha ao religar: " + String(r.erro).slice(0, 150);
-  }, { minCiclos: 2 }); } // 2 checagens seguidas (~3 min) antes de agir: PC ocupado não vira falso alarme
+  const cfg=llmConfig().vozLocal;if(cfg?.enabled&&(!fs.existsSync(cfg.binary)||!fs.existsSync(cfg.weights)))rel.push('Modelo local ausente');
   // 2) RAM e disco
   const livreMB = os.freemem() / 1048576;
   if (livreMB < 500) { rel.push(`RAM livre ${Math.round(livreMB)} MB`); await problema("ram", `RAM livre muito baixa (${Math.round(livreMB)} MB)`, null); } else resolvido("ram", "RAM livre normalizada");

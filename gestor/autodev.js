@@ -15,8 +15,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { db, now, uid, audit, DATA_DIR } from "./db.js";
 import { runPS } from "./pc.js";
-import { createTask, getTask } from "./tasks.js";
-import { bus } from "./permissions.js";
+import { createTask, getTask, interrupcaoEncerrada } from "./tasks.js";
+import { bus, emergencyActive } from "./permissions.js";
 import { notify } from "./notify.js";
 
 const RAIZ = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -32,6 +32,35 @@ const up = (id, c) => db.prepare(`UPDATE autodev SET ${Object.keys(c).map(k => k
 export const getAutodev = id => db.prepare("SELECT * FROM autodev WHERE id=?").get(id);
 export const listAutodev = (n = 10) => db.prepare("SELECT * FROM autodev ORDER BY criado DESC LIMIT ?").all(n);
 
+// O supervisor pode encerrar a última tentativa sem emitir task_done.
+// Libera apenas a reserva de desenvolvimento. Nunca reinicia a tarefa,
+// publica a cópia ou altera o histórico de execução.
+export function reconciliarInterrupcoesAutodev() {
+  if (emergencyActive()) return 0;
+  let liberadas = 0;
+  db.exec("SAVEPOINT autodev_interrupcoes");
+  try {
+    const reservas = db.prepare("SELECT id,tarefa FROM autodev WHERE estado='desenvolvendo' AND tarefa IS NOT NULL").all();
+    for (const a of reservas) {
+      const t = getTask(a.tarefa);
+      if (!interrupcaoEncerrada(t)) continue;
+      const detalhe = "Tarefa " + t.id + " interrompida após " + t.tentativas +
+        " tentativas. Processo encerrado, cópia preservada, sem publicação ou reenvio.";
+      const r = db.prepare("UPDATE autodev SET estado='bloqueada',detalhe=?,atualizado=? WHERE id=? AND tarefa=? AND estado='desenvolvendo'")
+        .run(detalhe, now(), a.id, t.id);
+      if (r.changes === 1) {
+        audit("autodev", "trava_liberada", a.id + " " + detalhe, "interrupcao_encerrada");
+        liberadas++;
+      }
+    }
+    db.exec("RELEASE autodev_interrupcoes");
+    return liberadas;
+  } catch (erro) {
+    db.exec("ROLLBACK TO autodev_interrupcoes; RELEASE autodev_interrupcoes");
+    throw erro;
+  }
+}
+
 const REGRAS = `REGRAS DO AUTODESENVOLVIMENTO (obrigatórias):
 - Você está numa CÓPIA isolada do app (git worktree). Faça a alteração aqui e faça commit das suas mudanças nesta branch.
 - Preserve tudo o que já funciona. Não reorganize pastas. Mudanças mínimas e focadas no pedido.
@@ -43,6 +72,9 @@ export async function iniciarAlteracao({ objetivo, titulo = "", origem = "gestor
   if (!objetivo) throw new Error("descreva a alteração");
   // Advisor Strategy: o executor gratuito implementa; Claude Pro (claude) e Codex ficam como alternativas
   if (!["claude_gratis", "codex", "claude"].includes(executor)) throw new Error("executor inválido para autodesenvolvimento");
+  if (executor === "claude_gratis") throw new Error("Executor legado desativado; escolha explicitamente um executor autorizado.");
+  if (emergencyActive()) throw new Error("Emergencia ativa; alteracao bloqueada.");
+  reconciliarInterrupcoesAutodev();
   // libera trava presa: tarefa da alteração já encerrada sem task_done (ex.: cancelada pelo supervisor)
   for (const x of db.prepare("SELECT id,tarefa FROM autodev WHERE estado='desenvolvendo'").all()) {
     const tx = x.tarefa ? getTask(x.tarefa) : null;
@@ -56,7 +88,7 @@ export async function iniciarAlteracao({ objetivo, titulo = "", origem = "gestor
   const id = uid("ad_");
   // 1) versão atual registrada (snapshot do que estiver sem commit, para nada se perder)
   const st = await git("status --porcelain");
-  if (st.saida.trim()) await git(`-c user.name="Jays Co" -c user.email="noreply@local" commit -qam "snapshot automático antes do autodesenvolvimento ${id}"`);
+  if(!st.ok || st.saida.trim()) throw new Error("Repositorio com alteracoes nao registradas; nenhuma alteracao ou commit automatico foi feito.");
   const base = (await git("rev-parse HEAD")).saida.trim();
   const branch = "auto/" + id, pasta = path.join(WT_BASE, id);
   fs.mkdirSync(WT_BASE, { recursive: true });
@@ -85,11 +117,11 @@ export async function publicar(id, quem = "gestor") {
   if (!a) throw new Error("alteração não encontrada");
   const t = getTask(a.tarefa);
   if (t?.estado !== "concluida") throw new Error(`não publico: a tarefa ${a.tarefa} está "${t?.estado}", e só versões concluídas e validadas são publicadas`);
-  up(id, { estado: "publicando" });
   const st = await git("status --porcelain");
-  if (st.saida.trim()) await git(`-c user.name="Jays Co" -c user.email="noreply@local" commit -qam "snapshot automático antes de publicar ${id}"`);
+  if (emergencyActive() || !st.ok || st.saida.trim()) { up(id,{estado:"bloqueada",detalhe:"Publicacao bloqueada por emergencia ou mudancas locais; copia preservada."}); throw new Error("Publicacao bloqueada; nenhuma mudanca local foi sobrescrita."); }
+  up(id, { estado: "publicando" });
   const anterior = (await git("rev-parse HEAD")).saida.trim();
-  const m = await git(`-c user.name="Jays Co" -c user.email="noreply@local" merge --no-ff -m "Publicação ${id}: ${a.objetivo.slice(0, 60).replace(/"/g, "'")}" ${a.branch}`);
+  const m = await git(`-c user.name="Jays Co" -c user.email="noreply@local" merge --no-ff -m "Publicacao ${id}" ${a.branch}`);
   if (!m.ok) { await git("merge --abort"); up(id, { estado: "falhou", detalhe: "conflito no merge: " + (m.saida + m.erro).slice(0, 400) }); throw new Error("não consegui juntar a alteração (conflito); produção intacta"); }
   const nova = (await git("rev-parse HEAD")).saida.trim();
   fs.writeFileSync(PUB, JSON.stringify({ id, quando: now(), anterior, nova, tarefa: a.tarefa, objetivo: a.objetivo, validada: false }, null, 2));
@@ -106,8 +138,14 @@ export async function reverter(quem = "ceo") {
   if (!fs.existsSync(PUB)) throw new Error("não há publicação registrada para reverter");
   const p = JSON.parse(fs.readFileSync(PUB, "utf8"));
   if (p.revertida) throw new Error("a última publicação já foi revertida");
-  const r = await git(`reset --hard ${p.anterior}`);
-  if (!r.ok) throw new Error("falha ao reverter: " + r.erro.slice(0, 200));
+  if (emergencyActive()) throw new Error("Emergencia ativa; reversao bloqueada.");
+  const st = await git("status --porcelain");
+  const head = await git("rev-parse HEAD");
+  if (!st.ok || st.saida.trim() || !head.ok || head.saida.trim() !== p.nova || !/^[0-9a-f]{40,64}$/i.test(p.nova) || !/^[0-9a-f]{40,64}$/i.test(p.anterior)) throw new Error("Reversao bloqueada: repositorio mudou ou ha alteracoes locais; nenhum arquivo foi sobrescrito.");
+  const parents = (await git("rev-list --parents -n 1 HEAD")).saida.trim().split(/\s+/);
+  if (parents.length !== 3 || parents[1] !== p.anterior) throw new Error("Publicacao nao corresponde a um merge verificavel.");
+  const r = await git(`-c user.name="Jays Co" -c user.email="noreply@local" revert --no-edit -m 1 ${p.nova}`);
+  if (!r.ok) { await git("revert --abort"); throw new Error("Reversao nao aplicada; copia preservada."); }
   fs.writeFileSync(PUB, JSON.stringify({ ...p, revertida: true, motivo_rollback: "reversão pedida por " + quem }, null, 2));
   audit(quem, "autodev_revertido", `${p.nova.slice(0, 8)} → ${p.anterior.slice(0, 8)}`);
   setTimeout(() => process.exit(0), 1500);

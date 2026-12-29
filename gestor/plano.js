@@ -12,7 +12,7 @@
 import fs from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
-import { db, now, audit } from "./db.js";
+import { db, now, audit, getSetting } from "./db.js";
 import { emergencyActive } from "./permissions.js";
 import { runPS } from "./pc.js";
 import { iniciarAlteracao, getAutodev } from "./autodev.js";
@@ -146,7 +146,9 @@ export function executaveisAgora(projeto = "") {
   const concl = new Set(db.prepare("SELECT codigo FROM plano WHERE estado='concluida'").all().map(r => r.codigo));
   return db.prepare("SELECT * FROM plano WHERE estado IN ('pendente','executando')").all()
     .filter(e => (!projeto || String(e.projeto).toLowerCase() === String(projeto).toLowerCase()) && e.tipo !== "usuario")
-    .filter(e => e.estado === "executando" || (() => { try { return JSON.parse(e.depende || "[]").every(c => concl.has(c)); } catch { return false; } })());
+    .filter(e => !suspensa(e))
+    .filter(e => e.estado === 'executando' || executorDisponivel(e))
+    .filter(e => e.estado === "executando" || dependenciasConcluidas(e, concl));
 }
 
 // Importa um plano inteiro de um arquivo JSON produzido por um executor (planejamento delegado).
@@ -204,6 +206,21 @@ export function atualizarEtapa(codigo, campos = {}) {
   return novo;
 }
 
+function suspensa(etapa) { const lista=getSetting("plano_suspenso_homologacao",[]);return Array.isArray(lista)&&lista.includes(etapa.codigo); }
+function executorDisponivel(etapa) {
+  if(suspensa(etapa))return false;
+  return etapa.executor !== "claude_gratis";
+}
+
+function dependenciasConcluidas(etapa, concluidos) {
+  try {
+    const deps = JSON.parse(etapa.depende || "[]");
+    return Array.isArray(deps) && deps.every(codigo => concluidos.has(codigo));
+  } catch {
+    return false;
+  }
+}
+
 // Próxima etapa executável: pendente de menor prioridade numérica, depois a mais
 // antiga, com TODAS as dependências concluídas. Tipo 'usuario' nunca é escolhida.
 // 'excluir' = códigos a ignorar (ex.: etapa que acabou de falhar neste tick).
@@ -213,9 +230,8 @@ export function proximaEtapa({ tipo = "", excluir = [] } = {}) {
   for (const e of db.prepare("SELECT * FROM plano WHERE estado='pendente' ORDER BY prioridade, criado").all()) {
     if (e.tipo === "usuario") continue;
     if (tipo && e.tipo !== tipo) continue;
-    if (fora.has(e.codigo)) continue;
-    let deps = []; try { deps = JSON.parse(e.depende || "[]"); } catch {}
-    if (Array.isArray(deps) && deps.every(c => concluidos.has(c))) return e;
+    if (fora.has(e.codigo) || !executorDisponivel(e)) continue;
+    if (dependenciasConcluidas(e, concluidos)) return e;
   }
   return null;
 }
@@ -263,11 +279,20 @@ export async function tickPlano(overrides = {}) {
   try {
     if (dep.emergencyActive()) return { emergencia: true };
     const reprovadasNesteTick = new Set(); // falharam neste tick: não reiniciam no mesmo tick
+    {
+      for (const e of db.prepare("SELECT * FROM plano WHERE estado='pendente' AND tipo<>'usuario' AND executor='claude_gratis'").all()) {
+      if(suspensa(e))continue;
+        mudarEstado(e.codigo, "bloqueada", {}, "Executor Claude gratuito indisponível no modo local. Revisar o executor antes de retomar.");
+      }
+    }
+    const concluidos = new Set(db.prepare("SELECT codigo FROM plano WHERE estado='concluida'").all().map(e => e.codigo));
 
     // (b) etapas 'usuario' (e qualquer etapa 'aguardando_usuario') com verificação: roda a verificação;
     //     código 0 => concluída com evidência. 'usuario' sem verificação fica aguardando a CEO.
     for (const e of db.prepare("SELECT * FROM plano WHERE estado IN ('pendente','aguardando_usuario') AND (tipo='usuario' OR estado='aguardando_usuario')").all()) {
+      if(suspensa(e))continue;
       try {
+        if (!dependenciasConcluidas(e, concluidos)) continue;
         if (!e.verificacao) {
           if (e.estado !== "aguardando_usuario") mudarEstado(e.codigo, "aguardando_usuario", {}, "depende de ação pessoal do usuário");
           continue;
@@ -275,6 +300,7 @@ export async function tickPlano(overrides = {}) {
         const r = await dep.runPS(e.verificacao, { timeoutMs: 60000 });
         if (r.codigo === 0) {
           mudarEstado(e.codigo, "concluida", { evidencia: String(r.saida || "").slice(0, 2000) }, "verificação confirmou");
+          concluidos.add(e.codigo);
           dep.notify("Etapa do plano concluída", `${e.codigo} (${e.titulo || e.tipo})`, { tipo: "sucesso", chave: "plano:" + e.codigo + ":ok" }).catch(() => {});
         } else if (e.tipo === "usuario") {
           mudarEstado(e.codigo, "aguardando_usuario", { motivo: "verificação ainda não confirma a ação do usuário" });
@@ -284,10 +310,15 @@ export async function tickPlano(overrides = {}) {
 
     // (c) etapas em execução: confere o executor
     for (const e of db.prepare("SELECT * FROM plano WHERE estado='executando'").all()) {
+      if(suspensa(e))continue;
       try {
         if (e.tipo === "tarefa") {
           const t = e.ref ? dep.getTask(e.ref) : null;
-          if (!t) continue; // ainda não registrada; próximo tick
+          if (!t || ["interrompida", "bloqueada"].includes(t.estado)) {
+            const motivo = t ? "Tarefa interrompida ou bloqueada. Revisar antes de retomar." : "Referência da tarefa ausente. Revisar antes de retomar.";
+            mudarEstado(e.codigo, "bloqueada", {}, motivo);
+            continue;
+          }
           if (t.estado === "concluida") {
             if (e.verificacao) {
               const v = await verificacaoPropria(e, dep);
@@ -301,10 +332,17 @@ export async function tickPlano(overrides = {}) {
           }
         } else if (e.tipo === "autodev") {
           const a = e.ref ? dep.getAutodev(e.ref) : null;
-          if (!a) continue;
+          if (!a) {
+            mudarEstado(e.codigo, "bloqueada", {}, "Referência da alteração ausente. Revisar antes de retomar.");
+            continue;
+          }
           const pub = dep.lerPublicacao();
           const revertida = a.estado === "revertida" || (pub && pub.id === e.ref && pub.revertida);
           const t = a.tarefa ? dep.getTask(a.tarefa) : null;
+          if (a.estado === "bloqueada" || (a.estado === "desenvolvendo" && (!t || ["interrompida", "bloqueada"].includes(t.estado)))) {
+            mudarEstado(e.codigo, "bloqueada", {}, "Alteração interrompida ou sem executor ativo. Revisar antes de retomar.");
+            continue;
+          }
           if (revertida) {
             mudarEstado(e.codigo, "bloqueada", { ref: "" }, "publicação do app foi revertida pelo vigia/pedido");
             dep.notify("Etapa do plano bloqueada", `${e.codigo}: a publicação do app foi revertida`, { tipo: "erro", chave: "plano:" + e.codigo + ":revertida" }).catch(() => {});
@@ -324,7 +362,7 @@ export async function tickPlano(overrides = {}) {
 
     // (d) nunca deixar a fila parada: inicia a próxima etapa executável.
     // Etapas que acabaram de falhar neste tick esperam o próximo (sem tentativa instantânea).
-    const executando = () => db.prepare("SELECT * FROM plano WHERE estado='executando'").all();
+    const executando = () => db.prepare("SELECT * FROM plano WHERE estado='executando'").all().filter(e=>!suspensa(e));
     const proxima = tipo => proximaEtapa({ tipo, excluir: [...reprovadasNesteTick] });
     if (!executando().some(x => x.tipo === "autodev")) {
       const p = proxima("autodev");

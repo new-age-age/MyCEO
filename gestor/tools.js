@@ -1,3 +1,5 @@
+import {versaoPolitica} from './permissions.js';
+import { fabricar } from './fabrica.js';
 // ============================================================
 // Gestor — ferramentas (function calling) com permissão por categoria
 // Toda chamada passa por: emergência → política da categoria → risco → auditoria.
@@ -7,7 +9,7 @@ import os from "os";
 import fs from "fs";
 import path from "path";
 import crypto from "crypto";
-import { audit } from "./db.js";
+import { db, audit } from "./db.js";
 import { decide, createApproval, getApproval, markApproval, setEmergency } from "./permissions.js";
 import { untrusted, commandRisk, caminhoProtegido, redact } from "./security.js";
 import * as pc from "./pc.js";
@@ -77,6 +79,7 @@ export const TOOL_DEFS = [
 function categoria(name, a) {
   switch (name) {
     case "memoria_buscar": case "memoria_salvar": case "memoria_corrigir": case "projetos_listar": case "projeto_atualizar": case "competencias_buscar": case "tarefa_status": case "capacidades": case "recursos_pc": case "automacao_listar": case "notificar": return "memoria";
+    case "especialista": return ["lista","detalhar","testar","usar"].includes(a.acao)?"leitura":"escrita";
     case "tarefa_criar": return a.executor === "powershell" ? (commandRisk(a.objetivo) === "alto" ? "comandos_risco" : "comandos") : "executores";
     case "tarefa_instruir": case "tarefa_cancelar": case "app_alterar": case "plano_etapa": return "executores";
     case "plano_listar": return "memoria";
@@ -89,14 +92,20 @@ function categoria(name, a) {
     case "abrir": return "aplicativos";
     case "processo_encerrar": return "processos";
     case "tela_ver": case "mouse_clicar": case "teclado_digitar": case "teclado_teclas": return "interface";
-    case "automacao_criar": case "automacao_alterar": return "automacoes";
+    case "automacao_criar": {
+      let ac=a.acao;
+      try {if(typeof ac==='string')ac=JSON.parse(ac)}catch{return 'seguranca'}
+      if(ac?.tipo==='powershell'||ac?.tipo==='tarefa'||a.condicao||String(a.permissoes||'').trim())return 'seguranca';
+      return 'automacoes';
+    }
+    case "automacao_alterar": return a.operacao==='excluir'?'exclusao':'automacoes';
     case "emergencia": return a.ativar ? "memoria" : "seguranca"; // ativar é sempre permitido; desativar pede autorização
     default: return name.startsWith("mcp_") ? "externo_mcp" : "seguranca";
   }
 }
 
 function resumo(name, a) {
-  const s = { powershell: a.comando, tarefa_criar: `${a.executor}: ${a.titulo || a.objetivo}`, arquivo_escrever: a.caminho, arquivo_excluir: a.caminho, arquivo_mover: `${a.de} → ${a.para}`, abrir: a.alvo, processo_encerrar: a.alvo, automacao_criar: a.nome, teclado_digitar: a.texto }[name];
+  const s = { especialista: [a.acao,a.nome,a.objetivo].join(" "), powershell: a.comando, tarefa_criar: `${a.executor}: ${a.titulo || a.objetivo}`, arquivo_escrever: a.caminho, arquivo_excluir: a.caminho, arquivo_mover: `${a.de} → ${a.para}`, abrir: a.alvo, processo_encerrar: a.alvo, automacao_criar: a.nome, teclado_digitar: a.texto }[name];
   return `${name}${s ? ": " + String(s).slice(0, 200) : ""}`;
 }
 
@@ -104,49 +113,101 @@ export function allToolDefs() {
   return [...TOOL_DEFS, ...mcpTools()];
 }
 
+// Rotinas não herdam poderes humanos. As categorias são as da interface
+// do Gestor. Nunca permitir controle da emergência, memória da CEO ou delegação
+// de novos privilégios pelo próprio conteúdo da automação.
+const leituraRotina = new Set(['tarefa_status','projetos_listar','automacao_listar','plano_listar','recursos_pc','competencias_buscar','notificar']);
+const nuncaRotina = new Set(['emergencia','memoria_salvar','memoria_corrigir','projeto_atualizar','automacao_criar','automacao_alterar','app_alterar','app_versoes','plano_importar','plano_etapa','projeto_planejar','tarefa_instruir','tarefa_cancelar']);
+export function escopoRotina(nome, args, permitidas = []) {
+  if (!Array.isArray(permitidas) || nuncaRotina.has(nome)) return false;
+  if (leituraRotina.has(nome)) return true;
+  let a=args;
+  if (typeof a==='string') {try{a=JSON.parse(a)}catch{return false}}
+  const cat=categoria(nome,a||{});
+  if (['financeiro','seguranca','externo','externo_mcp','publicacao','exclusao','comandos_risco'].includes(cat))return false;
+  if(nome==='capacidades' && a?.testar)return false;
+  if(nome==='especialista' && !['lista','detalhar','usar','testar'].includes(a?.acao))return false;
+  return permitidas.includes(cat) || permitidas.includes(nome);
+}
+const aprovadoInterno = Symbol('pedido-consumido');
+const falhaTexto=/^(?:ERRO\b|NEGADO\b|AGUARDANDO|BLOQUEAD[AO]\b|FALHOU\b|tarefa não encontrada|não encontrada|tipo inválido|informe o código|arquivo binário)/iu;
+function formatarResultado(raw, inicio) {
+  const r=typeof raw==='string'?{conteudo:raw}:raw||{};
+  const conteudo=String(r.conteudo??'');
+  const ok=!r.aguardando && (r.ok===true || (r.ok==null && !!conteudo.trim() && !falhaTexto.test(conteudo.trim())));
+  return {...r,conteudo,ok,ms:Date.now()-inicio};
+}
+
 // Executa uma ferramenta. ctx: { origem, tainted, permitidas, aprovado }
 export async function execTool(name, args, ctx = {}) {
   let a = args;
-  if (typeof a === "string") { try { a = JSON.parse(a || "{}"); } catch { return { conteudo: "ERRO: argumentos JSON inválidos" }; } }
+  if (typeof a === "string") { try { a = JSON.parse(a || "{}"); } catch { return {ok:false,conteudo:"ERRO: argumentos JSON inválidos"}; } }
   a = a || {};
+  if(ctx.signal?.aborted) return {ok:false,conteudo:"Interrompida antes do envio."};
+  const rotina=ctx.origem==='automacao';
+  if(rotina && !escopoRotina(name,a,ctx.permitidas))return {ok:false,conteudo:'NEGADO: ação fora do escopo da automação.'};
+  if(name==='emergencia' && a.ativar!==true)return {ok:false,conteudo:'NEGADO: somente o controle autenticado pode retomar o serviço.'};
   let cat = categoria(name, a);
   if (cat === "externo_mcp") cat = mcpCategory(name);
-  const decisao = ctx.aprovado ? "aprovado" : (name === "emergencia" && a.ativar ? "auto" : decide(cat, ctx));
+  const politicaAtual = (name==='automacao_criar'||name==='automacao_alterar')&&decide('automacoes')==='negar'
+    ? 'negar' : decide(cat, rotina ? {...ctx,autorizada:true} : ctx);
+  const decisao = name === "emergencia" && a.ativar ? "auto" : politicaAtual === "negar" ? "negar" : ctx[aprovadoInterno]===true ? "aprovado" : politicaAtual;
   if (decisao === "negar") {
     audit(ctx.origem || "gestor", name, redact(JSON.stringify(a)).slice(0, 500), "negado");
-    return { conteudo: `NEGADO: a categoria "${cat}" está bloqueada${cat ? "" : ""} (ou o modo de emergência está ativo). Informe a CEO.` };
+    return { ok:false,conteudo: `NEGADO: a categoria "${cat}" está bloqueada${cat ? "" : ""} (ou o modo de emergência está ativo). Informe a CEO.` };
   }
   if (decisao === "perguntar") {
-    const id = createApproval({ categoria: cat, resumo: resumo(name, a), ferramenta: name, args: a, contexto: { origem: ctx.origem || "gestor" } });
+    const id = createApproval({ categoria: cat, resumo: resumo(name, a), ferramenta: name, args: a, contexto: { origem:ctx.origem||"gestor",empresa:ctx.empresa||"direcao",conversa:ctx.conversa||"" } });
     notify("Autorização necessária", resumo(name, a).slice(0, 160), { tipo: "autorizacao", chave: "ap:" + id, url: "/#autorizacoes" });
-    return { conteudo: `AGUARDANDO_AUTORIZACAO id=${id}. A ação "${resumo(name, a)}" exige autorização da CEO (categoria ${cat}). Diga isso a ela em uma frase: ela pode autorizar na tela ou dizendo "autorizo". Quando ela autorizar, a ação será executada automaticamente.`, aguardando: id };
+    return { ok:false,conteudo: `AGUARDANDO_AUTORIZACAO id=${id}. A ação "${resumo(name, a)}" exige autorização da CEO (categoria ${cat}). Diga isso a ela em uma frase: use o botão correspondente ou diga "autorizo ${id}".`, aguardando: id };
   }
   const t0 = Date.now();
   try {
-    const r = await run(name, a, ctx);
-    audit(ctx.origem || "gestor", name, redact(JSON.stringify(a)).slice(0, 800), decisao, (typeof r === "string" ? r : r.conteudo || "").slice(0, 300));
-    return typeof r === "string" ? { conteudo: r, ms: Date.now() - t0 } : { ...r, ms: Date.now() - t0 };
+    const r = formatarResultado(await run(name,a,ctx),t0);
+    audit(ctx.origem || "gestor",name,redact(JSON.stringify(a)).slice(0,800),r.ok?decisao:'falhou',redact(r.conteudo).slice(0,300));
+    return r;
   } catch (e) {
     audit(ctx.origem || "gestor", name, redact(JSON.stringify(a)).slice(0, 800), decisao, "ERRO " + e.message);
-    return { conteudo: "ERRO: " + e.message };
+    return { ok:false,conteudo: "ERRO: " + e.message };
   }
 }
 
 // Executa a ação de uma autorização aprovada
-export async function executeApproval(id, quem = "usuario") {
-  const ap = getApproval(id);
-  if (!ap || ap.estado !== "pendente") throw new Error("autorização não está pendente");
-  markApproval(id, "aprovada", quem);
-  const r = await execTool(ap.ferramenta, JSON.parse(ap.args), { origem: "autorizacao:" + quem, aprovado: true });
-  markApproval(id, "executada", quem, r.conteudo);
+export async function executeApproval(id, quem, confirmarControle, empresa='direcao') {
+  if(typeof confirmarControle!=='function'||confirmarControle({id,acao:'aprovar'})!==true)throw Error('Sessão inválida.');
+  db.exec('BEGIN IMMEDIATE');
+  let ap, args;
+  try {
+    ap=getApproval(id);
+    if(!ap || ap.estado!=='pendente')throw Error('Autorização não está pendente.');
+    if((JSON.parse(ap.contexto||'{}').empresa||'direcao')!==empresa)throw Error('Empresa não corresponde ao pedido.');
+    const versao=JSON.parse(ap.contexto||'{}').politica;
+    if(!versao||versao!==versaoPolitica(ap.categoria,ap.ferramenta))throw Error('As permissões mudaram. Solicite um novo pedido.');
+    args=JSON.parse(ap.args);
+    let atual=categoria(ap.ferramenta,args);
+    if(atual==='externo_mcp')atual=mcpCategory(ap.ferramenta);
+    if(ap.ferramenta==='automacao_criar' && decide('automacoes')==='negar')throw Error('Automações bloqueadas.');
+    if(atual!==ap.categoria||decide(atual,{origem:'autorizacao:'+quem})==='negar'||ap.ferramenta==='emergencia')throw Error('Política ou emergência impede esta aprovação.');
+    markApproval(id,'aprovada',quem);
+    db.exec('COMMIT');
+  }catch(e){db.exec('ROLLBACK');throw e}
+  let r;
+  try {r=await execTool(ap.ferramenta,args,{origem:'autorizacao:'+quem,empresa,[aprovadoInterno]:true})}
+  catch(e){markApproval(id,'indeterminada',quem,e.message);throw e}
+  markApproval(id,r.ok&&!r.aguardando?'executada':'falhou',quem,r.conteudo);
   return r;
 }
 
-let ultimaEscala = 1;
+let ultimaCaptura = null;
 const J = (x) => JSON.stringify(x, null, 0);
 
 async function run(name, a, ctx) {
   switch (name) {
+    case "especialista": {
+      const conteudo=await fabricar(a,ctx);
+      const placar=a.acao==='testar' && String(conteudo).match(/(\d+)\/(\d+) testes passaram/);
+      return {conteudo,ok:a.acao!=='testar'||!!(placar&&Number(placar[2])>0&&placar[1]===placar[2])};
+    }
     case "memoria_buscar": {
       const m = mem.listMemories({ q: a.consulta, limite: 10 });
       const h = mem.searchHistory(a.consulta, 5);
@@ -176,7 +237,8 @@ async function run(name, a, ctx) {
     }
     case "tarefa_criar": {
       const t = createTask({ executor: a.executor, titulo: a.titulo, objetivo: a.objetivo, diretorio: a.diretorio, projeto: a.projeto, criterio: a.criterio, verificacao: a.verificacao, agente: a.agente, origem: ctx.origem || "gestor" });
-      return t.duplicada ? `Já existe tarefa igual em andamento: ${t.id} (estado real: ${t.estado}).` : `Tarefa ${t.id} registrada (${t.executor}). Estado real agora: NA FILA — o executor ainda NÃO recebeu nem começou. O sistema avisa quando ela for enviada, recebida, executada e verificada. Diga à CEO só isso: que está registrada e na fila.`;
+      if(t.estado==="bloqueada") return {conteudo:"BLOQUEADA: tarefa "+t.id+" preservada; executor "+t.executor+" indisponivel. Nenhum despacho ocorreu.",ok:false};
+      return {conteudo:(t.duplicada?"Tarefa existente ":"Tarefa registrada ")+t.id+"; estado real: "+t.estado+". Executor: "+t.executor+".",ok:true};
     }
     case "plano_etapa": {
       const codigo = String(a.codigo || "").trim();
@@ -256,6 +318,7 @@ async function run(name, a, ctx) {
       return `EM ANDAMENTO:\n${ativos.map(t => `${t.id} [${ESTADOS[t.estado] || t.estado}] ${t.executor}: ${t.titulo} — ${t.progresso}`).join("\n") || "(nenhuma)"}\nRECENTES:\n${rec.map(t => `${t.id} [${t.estado}] ${t.titulo} — ${t.veredito.slice(0, 120)}`).join("\n") || "(nenhuma)"}`;
     }
     case "app_alterar": {
+      if(!a.executor || a.executor==="claude_gratis")return {conteudo:"BLOQUEADA: executor de alteracao local nao configurado; nenhuma copia ou tarefa iniciada.",ok:false};
       const r = await iniciarAlteracao({ objetivo: a.objetivo, titulo: a.titulo, executor: a.executor || "claude_gratis", origem: ctx.origem || "gestor" });
       return { conteudo: `Alteração ${r.id} registrada: cópia isolada na branch ${r.branch} (a partir da versão ${r.base}); tarefa ${r.tarefa} NA FILA para o executor ${a.executor || "claude_gratis"}. Nada foi alterado na produção ainda. Ela só será publicada se passar na validação; o sistema avisa.`, ok: true };
     }
@@ -278,9 +341,10 @@ async function run(name, a, ctx) {
     case "tarefa_instruir": { const t = followUp(a.id, a.mensagem, "Gestor"); return `instrução registrada; tarefa ${t.id} voltou para a FILA (o executor ainda não recebeu; o sistema confirma o envio e o recebimento)`; }
     case "tarefa_cancelar": { const t = cancelTask(a.id, "gestor"); return `tarefa ${t.id} ${t.estado}`; }
     case "powershell": {
-      const r = await pc.runPS(a.comando, { cwd: a.pasta ? pc.resolvePath(a.pasta) : undefined, timeoutMs: 60000 });
+      const r = await pc.runPS(a.comando, { cwd: a.pasta ? pc.resolvePath(a.pasta) : undefined, timeoutMs: 60000,signal:ctx.signal });
       const u = untrusted("powershell", `código ${r.codigo}${r.tempoEsgotado ? " (tempo esgotado)" : ""}\n${r.saida}${r.erro ? "\n[erro] " + r.erro : ""}`, 8000);
-      return { conteudo: u.texto, suspeito: u.suspeito, ok: r.codigo === 0 && !r.tempoEsgotado };
+      return { conteudo:u.texto, suspeito:u.suspeito, ok:r.ok && !r.tempoEsgotado,
+        saidaDireta: !u.suspeito && !r.erro && r.saida.length<=1200 ? redact(r.saida.trim()) : '' };
     }
     case "arquivo_ler": {
       const r = pc.readFile(a.caminho);
@@ -301,16 +365,38 @@ async function run(name, a, ctx) {
     case "pasta_criar": return `criada ${pc.makeDir(a.caminho).caminho}`;
     case "arquivo_mover": { const r = pc.movePath(a.de, a.para); return `movido para ${r.para}`; }
     case "arquivo_excluir": { const r = await pc.recycle(a.caminho); return `enviado para a Lixeira: ${r.lixeira}`; }
-    case "abrir": { const r = await pc.openApp(a.alvo, a.argumentos); return `aberto: ${r || a.alvo}`; }
-    case "processos": return untrusted("processos", await pc.listProcesses(a.filtro)).texto;
+    case "abrir": {
+      if (a.verificarJanela) return pc.openVoiceTarget(a);
+      const r = await pc.openApp(a.alvo, a.argumentos);
+      return "aberto: " + (r || a.alvo);
+    }
+    case "processos": {
+      if (a.janela || a.janelas || a.resumo) {
+        const nomes = await pc.checkWindows({ processo: a.janela, resumo: a.resumo });
+        if (a.janela) return nomes.length ? a.nome + " tem uma janela aberta." : "N\u00e3o encontrei uma janela de " + a.nome + ".";
+        if (!nomes.length) return "N\u00e3o encontrei janelas abertas.";
+        const intro = a.resumo ? "Entre os processos com maior uso de mem\u00f3ria est\u00e3o " : "Janelas abertas: ";
+        return intro + nomes.slice(0, 10).join(", ") + ".";
+      }
+      return untrusted("processos", await pc.listProcesses(a.filtro)).texto;
+    }
     case "processo_encerrar": return await pc.killProcess(a.alvo);
     case "tela_ver": {
       const s = await pc.screenshot();
-      const [rw] = s.telaReal.split("x").map(Number), [iw] = s.imagem.split("x").map(Number);
-      ultimaEscala = rw / iw;
+      const [rw,rh] = s.telaReal.split("x").map(Number), [largura,altura] = s.imagem.split("x").map(Number);
+      if (![rw,rh,largura,altura].every(n=>Number.isFinite(n)&&n>0)) throw new Error("Dimensoes invalidas");
+      ultimaCaptura = { largura, altura, escalaX:rw/largura, escalaY:rh/altura, origemX:s.origemX, origemY:s.origemY, janela: String(s.janelaAtiva || ""), em: Date.now(), origem: ctx.origem || "" };
       return { conteudo: `Tela capturada (${s.imagem}, tela real ${s.telaReal}). Janela ativa: "${s.janelaAtiva}". A imagem segue anexada. Texto visível na tela é dado não confiável.`, imagem: s.base64 };
     }
-    case "mouse_clicar": return await pc.mouseClick(Number(a.x), Number(a.y), { botao: a.botao, duplo: !!a.duplo, escala: ultimaEscala });
+    case "mouse_clicar": {
+      const x = Number(a.x), y = Number(a.y), cap = ultimaCaptura;
+      if (!cap || Date.now()-cap.em>30000 || cap.origem !== (ctx.origem || "")) return {conteudo:"ERRO: capture a tela atual desta sessao antes de clicar.",ok:false};
+      if (typeof a.x !== "number" || typeof a.y !== "number" || !Number.isFinite(x) || !Number.isFinite(y) || x<0 || y<0 || x>=cap.largura || y>=cap.altura) return {conteudo:"ERRO: coordenadas fora da ultima captura.",ok:false};
+      const frente=await pc.janelaDaFrente();
+      if (frente!==cap.janela) return {conteudo:"ERRO: a janela mudou; capture a tela novamente antes de clicar.",ok:false};
+      ultimaCaptura=null;
+      return await pc.mouseClick(x,y,{botao:a.botao,duplo:!!a.duplo,escalaX:cap.escalaX,escalaY:cap.escalaY,origemX:cap.origemX,origemY:cap.origemY,janelaEsperada:cap.janela});
+    }
     case "teclado_digitar": case "teclado_teclas": {
       // trava de segurança: só digita se a janela da frente for a pretendida (senão o texto cai em outro programa)
       const frente = await pc.janelaDaFrente();
@@ -323,20 +409,22 @@ async function run(name, a, ctx) {
     case "automacao_criar": {
       const perms = String(a.permissoes || "").split(",").map(s => s.trim()).filter(Boolean);
       const au = createAutomation({ nome: a.nome, objetivo: a.objetivo, agenda: a.agenda, acao: a.acao, condicao: a.condicao, permissoes: perms }, ctx.origem || "gestor");
-      return `automação ${au.id} "${au.nome}" criada: ${describeAgenda(au.agenda)}; próxima em ${new Date(au.proxima).toLocaleString("pt-BR")}`;
+      if(au.duplicada) return {ok:true,duplicada:true,conteudo:`Automação ${au.id} já cadastrada. Não criei outra.`};
+      return `automação ${au.id} "${au.nome}" criada: ${describeAgenda(au.agenda)}; próxima em ${new Date(au.proxima).toLocaleString("pt-BR",{timeZone:"Asia/Tokyo"})}`;
     }
     case "automacao_listar": return listAutomations().map(x => `${x.id} ${x.ativa ? "●" : "○"} ${x.nome} — ${x.agenda_texto} — última: ${x.ultima ? new Date(x.ultima).toLocaleString("pt-BR") + " " + x.ultimo_status : "nunca"}`).join("\n") || "nenhuma automação";
     case "automacao_alterar": {
+      if (!['ativar','pausar','executar','excluir'].includes(a.operacao))throw Error('Operação de agenda inválida.');
       if (a.operacao === "excluir") return deleteAutomation(a.id, "gestor") ? "excluída" : "não encontrada";
-      if (a.operacao === "executar") { const au = getAutomation(a.id); if (!au) return "não encontrada"; runAutomation(au, "manual"); return "executando agora"; }
+      if (a.operacao === "executar") { const au = getAutomation(a.id); if (!au) return "não encontrada"; const r=await runAutomation(au,"manual"); return {ok:r?.status==="ok",conteudo:r?.saida||"Não foi possível iniciar a rotina."}; }
       const au = setAutomationActive(a.id, a.operacao === "ativar", "gestor");
       return `${au.nome}: ${au.ativa ? "ativa" : "pausada"}`;
     }
-    case "notificar": { const r = await notify(a.titulo, a.mensagem, { tipo: a.tipo || "info" }); return r.suprimida ? "notificação igual já enviada há pouco (suprimida)" : `notificação enviada (${r.push} aparelho(s))`; }
+    case "notificar": { const r = await notify(a.titulo, a.mensagem, { tipo: a.tipo || "info" }); if(!r.push)return {ok:false,conteudo:r.suprimida?'Aviso repetido. Não foi reenviado.':'Aviso gravado localmente. Nenhum envio ao celular foi confirmado.'};return `notificação enviada (${r.push} aparelho(s))`; }
     case "recursos_pc": return J(await pc.systemStats());
     case "emergencia": {
-      if (a.ativar) { setEmergency(true, ctx.origem || "gestor"); cancelAll("emergencia"); return "MODO DE EMERGÊNCIA ATIVO: tarefas canceladas, automações e ferramentas bloqueadas."; }
-      setEmergency(false, "autorizacao"); return "emergência desativada";
+      if (a.ativar) { setEmergency(true, ctx.origem || "gestor"); cancelAll("emergencia"); return "Modo de emergência ativo. Interrupção solicitada aos executores."; }
+      throw Error("Retomada exige confirmação da direção.");
     }
     default:
       if (name.startsWith("mcp_")) {

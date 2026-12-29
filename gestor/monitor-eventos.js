@@ -54,15 +54,7 @@ const SERVICOS = [
   {
     nome: "Gestor", teste: async () => ({ ok: true, detalhe: "este processo está rodando (o evento é avaliado dentro dele)" }),
   },
-  {
-    nome: "OmniRoute", teste: async () => {
-      const porta = process.env.OMNIROUTE_PORTA || "20128";
-      try {
-        const r = await fetch(`http://127.0.0.1:${porta}/v1/models`, { headers: { authorization: "Bearer local-omniroute" }, signal: AbortSignal.timeout(4000) });
-        return { ok: r.status > 0 && r.status < 500, detalhe: `porta ${porta} respondeu HTTP ${r.status}` };
-      } catch (e) { return { ok: false, detalhe: `porta ${porta} não respondeu: ${String(e.message).slice(0, 100)}` }; }
-    },
-  },
+
   {
     nome: "Tailscale", teste: async () => {
       try {
@@ -108,11 +100,12 @@ export function estadoAgentes() {
   const ativos = db.prepare(`SELECT executor, COUNT(*) n FROM tasks WHERE estado IN ('enviada','recebida','executando','verificando') GROUP BY executor`).all();
   const mapaAtivos = Object.fromEntries(ativos.map(a => [a.executor, a.n]));
   const out = [];
-  for (const nome of ["claude", "claude_gratis", "codex"]) {
+  for (const nome of ["claude", "claude_gratis", "codex", "powershell"]) {
     const fim = db.prepare(`SELECT finalizado FROM tasks WHERE executor=? AND estado IN ('concluida','falhou','nao_confirmada') ORDER BY finalizado DESC LIMIT 1`).get(nome);
-    const lim = db.prepare(`SELECT criado FROM eventos_operacionais WHERE tipo='limite' ORDER BY id DESC LIMIT 1`).get();
+    const lim = db.prepare(`SELECT criado FROM eventos_operacionais WHERE tipo='limite' AND chave LIKE ? ORDER BY id DESC LIMIT 1`).get("executor:"+nome+":%");
     out.push({
       agente: nome,
+      legadoDesativado: nome === "claude_gratis",
       tarefasAtivas: mapaAtivos[nome] || 0,
       ultimoFim: fim?.finalizado || 0,
       limiteRecente: lim && lim.criado > now() - 60 * 60e3 ? lim.criado : 0,
@@ -169,7 +162,7 @@ export function iniciarMonitorEventos() {
     if (!d?.titulo) return;
     const limite = /limite do (Claude Pro|modelo|Codex)/i.test(d.titulo + " " + d.texto);
     const recuperado = /resolvido|recuperad|voltou a responder/i.test(d.titulo + " " + d.texto);
-    if (limite) registrar("limite", d.titulo, d.texto, String(d.chave || "").replace(/^limite:/, ""));
+    if (limite) { const titulo = String(d.titulo || ""); const chave = String(d.chave || ""); const executor = /^limite:codex:/i.test(chave)||/limite do Codex/i.test(titulo) ? "codex" : /^limite:claude_gratis:/i.test(chave)||/limite do Claude Gr[a�]tis/i.test(titulo) ? "claude_gratis" : /^limite:claude:/i.test(chave)||/limite do Claude Pro/i.test(titulo) ? "claude" : null; registrar("limite",d.titulo,d.texto,executor ? "executor:"+executor+":"+chave : "nao_atribuido:"+chave); }
     else if (recuperado) registrar("recuperacao", d.titulo, d.texto, String(d.chave || "").replace(/^monitor:/, ""));
   });
 

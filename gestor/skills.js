@@ -78,6 +78,11 @@ const norm = s => String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ
 // Seleciona competências para um texto. Retorna [{id,nome,tema,motivo}]
 export function selectSkills(texto, max = 2) {
   const t = " " + norm(texto) + " ";
+  if (/\b(trading|cripto\w*|mesa proprietaria|backtest\w*|quantitativ\w*|hypergrok|daviddtech)\b/.test(t)) {
+    const ids = ["jays-hypergrok-desk-lead", "jays-daviddtech-quant-supervisor"];
+    const selected = ids.map(id => db.prepare("SELECT id,nome FROM skills WHERE id=?").get(id)).filter(Boolean);
+    if (selected.length === ids.length) return selected.slice(0,max).map(s => ({...s,tema:"Trading Division",motivo:"Competencias locais da mesa"}));
+  }
   const pontos = [];
   for (const tema of TEMAS) {
     let hits = 0;

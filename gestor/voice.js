@@ -1,3 +1,4 @@
+import {controleDoDispositivo} from './permissions.js';
 // ============================================================
 // Gestor — conversa por voz em tempo real (pipeline em cascata, como o OpenLive)
 // celular (mic, cancelamento de eco/ruído do aparelho) ⇄ WebSocket ⇄ PC
@@ -12,6 +13,8 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { WebSocketServer } from "ws";
 import { gestorTurn, consolidate } from "./brain.js";
+import { aquecerModeloVoz } from "./llm.js";
+import { releaseVoiceModel } from "./local-voice.js";
 import { bus } from "./permissions.js";
 import { audit } from "./db.js";
 
@@ -56,7 +59,7 @@ export function warmEngines() {
         asrWorker = null; asrReady = null; asrReject = null; asrPronto = false;
       }
     });
-    worker.postMessage({ type: "load", cfg: { fimSilencioMs: CFG.fimSilencioMs, threads: CFG.threadsAsr } });
+    worker.postMessage({ type: "load", cfg: { fimSilencioMs: Math.max(930,CFG.fimSilencioMs||0), fimPontuadoMs:700, threads: CFG.threadsAsr } });
   }
   if (!ttsReady) {
     // prefere o modelo fp32 (sem "-int8"): o int8 tem piso de ruído ~8 dB mais alto (chiado) e é 3x mais lento na CPU
@@ -196,6 +199,7 @@ class VoiceSession {
       task_done: d => this.onBus("task", d),
       approval: d => this.onBus("approval", d),
       emergencia: on => this.onBus("emergencia", on),
+      device_revoked: d => { if (d.id === this.info.device?.id) { this.close("dispositivo revogado"); try { this.ws.close(4003, "revogado"); } catch {} } },
     };
     for (const [k, f] of Object.entries(this.busHandlers)) bus.on(k, f);
     this.idleTimer = setInterval(() => this.falarAvisos(), 1200);
@@ -204,10 +208,16 @@ class VoiceSession {
   setState(s, info) { this.state = s; this.send({ type: "state", state: s, info }); }
 
   async start() {
+    if (this.started) return;
+    this.started = true;
     this.setState("preparando");
     const t0 = Date.now();
+    aquecerModeloVoz().catch(()=>{});
     try { await prepararComLimite(); } catch (e) { this.send({ type: "error", error: "Falha ao carregar a voz: " + e.message }); this.setState("ouvindo"); return; }
+    if (this.closed) return;
     asrWorker.postMessage({ type: "reset" });
+
+    this.ultimaAtividade=Date.now();
     this.send({ type: "ready", ms: Date.now() - t0 });
     this.setState("ouvindo");
   }
@@ -312,6 +322,7 @@ class VoiceSession {
   }
 
   async turno(texto, { canal = "voz" } = {}) {
+    this.ultimaAtividade=Date.now();
     const epoch = ++this.epoch;
     const ctl = new AbortController();
     this.turnCtl = ctl;
@@ -320,10 +331,10 @@ class VoiceSession {
     this.setState("processando");
     let buf = "", primeira = true, completo = "";
     // se o modelo demorar, uma fala curta evita silêncio constrangedor
-    const espera = setTimeout(() => { if (epoch === this.epoch && !completo) this.falar("Só um instante.", epoch); }, 3500);
+    const espera = setTimeout(()=>{if(epoch===this.epoch&&!completo)this.setState("processando","Preparando a resposta local");},3000);
     try {
       const r = await gestorTurn(texto, {
-        canal, signal: ctl.signal,
+        canal, signal: ctl.signal, confirmarControle:controleDoDispositivo(this.info.device), dispositivo:this.info.device?.id,
         onText: d => {
           if (epoch !== this.epoch) return;
           if (this.metr.fimFala && !this.metr.primeiroTexto) this.metr.primeiroTexto = Date.now() - this.metr.fimFala;
@@ -336,7 +347,7 @@ class VoiceSession {
           if (epoch !== this.epoch) return;
           if (s === "executando") this.setState("executando", info);
           else if (s === "autorizacao") this.setState("autorizacao", info);
-          else if (s === "competencias") this.send({ type: "skills", skills: info });
+          else if (s === "competencias") this.send({ type: "skills", skills: info.map(x=>x.nome||x) });
         },
       });
       if (epoch !== this.epoch) return;
@@ -360,7 +371,7 @@ class VoiceSession {
   // cliente avisa quando terminou de tocar tudo
   playbackEnded(epoch) {
     if (epoch !== this.epoch) return;
-    if (this.turnCtl) return;
+    if (this.turnCtl) { this.setTocando(false); this.setState("processando"); return; }
     this.setTocando(false); this.falandoTexto = "";
     this.ultimaAtividade = Date.now();
     this.setState("ouvindo");
@@ -372,20 +383,23 @@ class VoiceSession {
     if (tipo === "emergencia") this.send({ type: "emergencia", ativa: d });
   }
   falarAvisos() {
+    if (this.started && !this.ocupado() && this.state==="ouvindo" && Date.now()-this.ultimaAtividade>60000){this.send({type:"idle_end"});this.close("silencio");this.ws.close(1000);return;}
     if (!this.avisos.length || this.ocupado() || this.state !== "ouvindo") return;
     if (Date.now() - this.ultimaAtividade < 2500) return;
     const a = this.avisos.shift();
     const epoch = ++this.epoch;
     this.send({ type: "notice", text: a });
-    this.falar(a, epoch);
+    // Avisos operacionais ficam na tela, sem interromper a conversa.
   }
 
   close(motivo = "fim") {
+    if (this.closed) return;
+    this.closed = true;
     try { this.turnCtl?.abort(); } catch {}
     asrListeners.delete(this.onAsr);
     for (const [k, f] of Object.entries(this.busHandlers)) bus.off(k, f);
     clearInterval(this.idleTimer);
-    if (activeSession === this) activeSession = null;
+    if (activeSession === this) { activeSession = null; releaseVoiceModel(); }
     audit("ceo:voz", "sessao_voz_fim", motivo);
     consolidate().catch(() => {});
     scheduleUnload();
@@ -407,12 +421,13 @@ export function attachVoice(server, { authenticate }) {
       ws.isAlive = true;
       ws.on("pong", () => (ws.isAlive = true));
       ws.on("message", (data, isBinary) => {
-        if (isBinary) return s.audio(data);
+        if (s.closed) return;
+        if (isBinary) { if (s.started) s.audio(data); return; }
         let m; try { m = JSON.parse(data.toString()); } catch { return; }
         if (m.type === "start") { s.ttsNavegador = m.tts === "navegador"; s.start(); }
         else if (m.type === "playback_end") s.playbackEnded(m.epoch);
         else if (m.type === "interrupt") s.interromper("botão");
-        else if (m.type === "text" && m.text) { if (s.ocupado()) s.interromper("texto"); s.turno(String(m.text).slice(0, 4000), { canal: "voz" }); }
+        else if (s.started && m.type === "text" && m.text) { if (s.ocupado()) s.interromper("texto"); s.turno(String(m.text).slice(0, 4000), { canal: "voz" }); }
         else if (m.type === "ping") s.send({ type: "pong", t: m.t });
         // somente na instância de TESTE (GESTOR_VOZ_TESTE=1): derruba o worker ASR para provar a recuperação
         else if (m.type === "_teste_matar_asr" && process.env.GESTOR_VOZ_TESTE === "1") _testeMatarAsr().then(r => s.send({ type: "_teste_asr_morto", ...r }));

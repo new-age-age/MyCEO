@@ -9,7 +9,7 @@ import { db, now } from "./db.js";
 
 // ferramentas que contam como evidência para cada tipo de afirmação
 const T_DELEGAR = ["tarefa_criar", "tarefa_instruir"];
-const T_ARQUIVO = ["arquivo_escrever", "pasta_criar", "arquivo_mover", "arquivo_excluir", "powershell", "tarefa_criar"];
+const T_ARQUIVO = ["arquivo_escrever", "pasta_criar", "arquivo_mover", "arquivo_excluir", "powershell"];
 const T_MEMORIA = ["memoria_salvar", "memoria_corrigir", "projeto_atualizar"];
 const T_EXECUTAR = ["powershell", "abrir", "processo_encerrar", "mouse_clicar", "teclado_digitar", "teclado_teclas", "automacao_criar", "automacao_alterar", "notificar", "tarefa_criar", "tarefa_cancelar", "emergencia"];
 const T_VER = ["tela_ver", "arquivo_ler", "processos", "recursos_pc", "powershell", "tarefa_status", "automacao_listar", "projetos_listar", "memoria_buscar", "capacidades"];
@@ -33,27 +33,26 @@ const REGRAS = [
 const NAO_AFIRMA = /^\s*(vou|irei|posso|quer que|devo|pretendo|preciso|se |caso |quando |assim que|ainda n[aã]o|n[aã]o (consegui|executei|fiz|enviei|mandei|criei|tenho)|nunca)|\?\s*$|\b(voc[eê] (criou|salvou|enviou|mandou|abriu|pediu))\b/i;
 
 function tarefasRecentes() {
-  return db.prepare("SELECT id, estado, executor, titulo, atualizado FROM tasks WHERE atualizado > ? ORDER BY atualizado DESC LIMIT 30").all(now() - 72 * 3600e3);
+  return db.prepare("SELECT id, estado, executor, titulo, atualizado,veredito FROM tasks WHERE atualizado > ? ORDER BY atualizado DESC LIMIT 30").all(now() - 72 * 3600e3);
 }
-const PASSADO = /\b(ontem|anteontem|mais cedo|h[aá] pouco|anteriormente|antes|semana passada|na [uú]ltima|hoje de manh[aã]|naquela|da outra vez)\b/i;
-
 // usadas: [{ nome, ok }] — ferramentas executadas neste turno
 export function checarFrase(frase, usadas) {
   const f = String(frase).trim();
   if (!f || f.length < 6 || NAO_AFIRMA.test(f)) return null;
   const doTurno = new Set(usadas.filter(u => u.ok).map(u => u.nome));
   const ok = new Set(doTurno);
-  // relato explícito do passado ("ontem", "mais cedo"...): vale a auditoria real das últimas 48 h
-  if (PASSADO.test(f)) for (const a of db.prepare("SELECT acao FROM audit WHERE quando > ? AND decisao != 'bloqueada' AND (resultado NOT LIKE 'ERRO%' OR resultado IS NULL)").all(now() - 48 * 3600e3)) ok.add(a.acao);
+  if(/\b(?:agendei|programei uma automa|automa[çc][aã]o.{0,40}(?:criada|agendada))\b/i.test(f) && !doTurno.has('automacao_criar'))
+    return {tipo:'automação',frase:f};
   for (const r of REGRAS) {
     if (!r.rx.test(f)) continue;
     if (r.ok.some(n => (r.soTurno ? doTurno : ok).has(n))) continue;
-    // evidência no banco: tarefa citada pelo id no estado compatível, ou tarefa recente no estado exigido
-    const tarefas = tarefasRecentes();
-    const idCitado = (f.match(/\bt_[a-z0-9]+\b/i) || [])[0];
-    if (idCitado && tarefas.some(t => t.id === idCitado && (!r.tarefaEstados || r.tarefaEstados.includes(t.estado)))) continue;
-    if (r.tarefaEstados && tarefas.some(t => r.tarefaEstados.includes(t.estado) && (!r.tarefaJanelaMin || t.atualizado > now() - r.tarefaJanelaMin * 60e3))) continue;
-    if (r.tarefaConcluida && db.prepare("SELECT 1 FROM tasks WHERE estado='concluida' AND finalizado > ?").get(now() - 15 * 60e3)) continue;
+    // Uma tarefa alheia, mesmo recente, não é prova do pedido corrente.
+    const idCitado=f.match(/\bt_[a-z0-9]+\b/i)?.[0];
+    if(idCitado && (r.tarefaEstados||r.tarefaConcluida)){
+      const t=tarefasRecentes().find(x=>x.id===idCitado);
+      const estados=r.tarefaEstados||["concluida"];
+      if(t&&estados.includes(t.estado)&&(t.estado!=="concluida"||/^APROVADO\b/i.test(t.veredito||'')))continue;
+    }
     return { tipo: r.tipo, frase: f };
   }
   return null;

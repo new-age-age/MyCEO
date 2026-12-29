@@ -21,8 +21,9 @@ export function cleanEnv(extra = {}) {
   return { ...env, ...extra };
 }
 
-export function runPS(command, { timeoutMs = 60000, cwd, maxOut = 20000, onSpawn } = {}) {
+export function runPS(command, { timeoutMs = 60000, cwd, maxOut = 20000, onSpawn, signal } = {}) {
   return new Promise(resolve => {
+    if(signal?.aborted)return resolve({ok:false,codigo:-1,saida:"",erro:"Interrompida",ms:0});
     const t0 = Date.now();
     // -EncodedCommand evita qualquer problema de aspas
     const enc = Buffer.from("[Console]::OutputEncoding=[Text.Encoding]::UTF8; $ProgressPreference='SilentlyContinue'; " + command, "utf16le").toString("base64");
@@ -32,12 +33,19 @@ export function runPS(command, { timeoutMs = 60000, cwd, maxOut = 20000, onSpawn
     const cap = (s, add) => (s.length < maxOut ? s + add : s);
     p.stdout.on("data", d => (out = cap(out, d.toString("utf8"))));
     p.stderr.on("data", d => (err = cap(err, d.toString("utf8"))));
-    const timer = setTimeout(() => { try { spawn("taskkill", ["/pid", String(p.pid), "/t", "/f"], { windowsHide: true }); } catch {} }, timeoutMs);
+    const interromper=()=>{
+      if(p.pid && p.exitCode==null && p.signalCode==null) {
+        try {spawn("taskkill",["/pid",String(p.pid),"/t","/f"],{windowsHide:true}).on("error",()=>p.kill())}catch{p.kill()}
+      }
+    };
+    const timer=setTimeout(interromper,timeoutMs);
+    signal?.addEventListener("abort",interromper,{once:true});
+    const limpar=()=>{clearTimeout(timer);signal?.removeEventListener("abort",interromper)};
     p.on("close", code => {
-      clearTimeout(timer);
-      resolve({ ok: code === 0, codigo: code, saida: out.slice(0, maxOut).trim(), erro: err.replace(/#< CLIXML[\s\S]*?<\/Objs>/g, "").slice(0, 4000).trim(), ms: Date.now() - t0, tempoEsgotado: Date.now() - t0 >= timeoutMs });
+      limpar();
+      resolve({ ok: code === 0 && !signal?.aborted, codigo: signal?.aborted?-1:code, saida: out.slice(0, maxOut).trim(), erro: err.replace(/#< CLIXML[\s\S]*?<\/Objs>/g, "").slice(0, 4000).trim(), ms: Date.now() - t0, tempoEsgotado: Date.now() - t0 >= timeoutMs });
     });
-    p.on("error", e => { clearTimeout(timer); resolve({ ok: false, codigo: -1, saida: "", erro: e.message, ms: 0 }); });
+    p.on("error", e => { limpar(); resolve({ ok: false, codigo: -1, saida: "", erro: e.message, ms: 0 }); });
   });
 }
 
@@ -100,10 +108,68 @@ export async function recycle(p) {
 // ---------- Aplicativos e processos ----------
 export async function openApp(alvo, args = "") {
   const a = String(alvo).replace(/'/g, "''");
-  const r = await runPS(`Start-Process -FilePath '${a}' ${args ? `-ArgumentList '${String(args).replace(/'/g, "''")}'` : ""} -PassThru | Select-Object Id,ProcessName | ConvertTo-Json -Compress`, { timeoutMs: 20000 });
+  const r = await runPS(`Start-Process -ErrorAction Stop -FilePath '${a}' ${args ? `-ArgumentList '${String(args).replace(/'/g, "''")}'` : ""} -PassThru | Select-Object Id,ProcessName | ConvertTo-Json -Compress`, { timeoutMs: 20000 });
   if (!r.ok) throw new Error(r.erro || "não abriu");
   return r.saida;
 }
+
+// O Windows pode reutilizar uma janela que ja existe. Confira a janela, nao o PID do lancador.
+export async function checkWindows({ processo, site, resumo = false }) {
+  const filter = processo ? " -and $_.ProcessName -eq '" + String(processo).replace(/'/g, "''") + "'" : "";
+  const query = "Get-Process -ErrorAction Stop | Where-Object { $_.Id -ne $PID" + filter;
+  const command = resumo
+    ? query + " } | Sort-Object WorkingSet64 -Descending | Select-Object -First 5 -ExpandProperty ProcessName"
+    : query + " -and $_.MainWindowHandle -ne 0 } | Select-Object -ExpandProperty ProcessName -Unique";
+  if (site) {
+    if (!["chrome", "msedge"].includes(processo) || !/^[a-z0-9.-]+$/.test(site)) throw new Error("Destino invalido.");
+    const inspect = [
+      "Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes",
+      "$edit = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Edit)",
+      "$end = [DateTime]::UtcNow.AddSeconds(7)",
+      "do {",
+      "  $apps = Get-Process -ErrorAction Stop | Where-Object { $_.ProcessName -eq '" + processo + "' -and $_.MainWindowHandle -ne 0 }",
+      "  foreach ($app in $apps) {",
+      "    try {",
+      "      $root = [System.Windows.Automation.AutomationElement]::FromHandle($app.MainWindowHandle)",
+      "      $fields = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$edit)",
+      "      foreach ($field in $fields) {",
+      "        if ($field.Current.IsOffscreen -or $field.Current.ClassName -ne 'OmniboxViewViews') { continue }",
+      "        $v = $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value",
+      "        if ($v -notmatch '^https?://') { $v = 'https://' + $v }",
+      "        if (([uri]$v).Host -eq '" + site + "') { 'match'; exit 0 }",
+      "      }",
+      "    } catch { continue }",
+      "  }",
+      "  Start-Sleep -Milliseconds 350",
+      "} while ([DateTime]::UtcNow -lt $end)",
+    ].join("\n");
+    const result = await runPS(inspect, { timeoutMs: 12000 });
+    return result.ok && result.saida === "match" ? [processo] : [];
+  }
+  const result = await runPS(command, { timeoutMs: 8000 });
+  if (!result.ok) throw new Error("Falha ao consultar as janelas do Windows.");
+  return [...new Set(result.saida.split(/\r?\n/).filter(Boolean))];
+}
+
+export async function openVoiceTarget(a) {
+  if (a.app) {
+    if (!["Claude", "ChatGPT"].includes(a.app)) throw new Error("Aplicativo desconhecido.");
+    const result = await runPS("Get-StartApps -Name '" + a.app + "' | Where-Object Name -eq '" + a.app + "' | Select-Object -First 1 -ExpandProperty AppID");
+    if (!result.ok || !/^[\w.-]+![\w.-]+$/.test(result.saida)) throw new Error("Atalho do Windows indisponivel.");
+    await openApp("explorer.exe", "shell:AppsFolder\\" + result.saida);
+  } else {
+    await openApp(a.alvo, a.argumentos);
+  }
+  if (!a.processo) return { conteudo: "Solicitei ao Windows a abertura de " + a.nome + "." };
+  const target = a.site ? a.site + " no " + a.nome : a.nome;
+  for (let i = 0; i < (a.site ? 1 : 4); i++) {
+    const windows = await checkWindows(a);
+    if (windows.length) return { conteudo: target + " est\u00e1 aberto no PC.", ok: true };
+    await new Promise(resolve => setTimeout(resolve, 500));
+  }
+  return { conteudo: "Enviei o pedido ao Windows, mas ainda n\u00e3o confirmei a abertura de " + target + ".", ok: false };
+}
+
 export async function listProcesses(filtro = "") {
   const f = String(filtro).replace(/'/g, "''");
   const r = await runPS(`Get-Process ${f ? `-Name '*${f}*'` : ""} -ErrorAction SilentlyContinue | Sort-Object WorkingSet64 -Descending | Select-Object -First 40 Id,ProcessName,@{n='MB';e={[math]::Round($_.WorkingSet64/1MB)}},@{n='Janela';e={$_.MainWindowTitle}} | ConvertTo-Json -Compress`);
@@ -132,28 +198,39 @@ public class U32 {
 export async function screenshot({ largura = 1280 } = {}) {
   const file = path.join(SHOTS, `tela_${Date.now()}.jpg`);
   const lit = file.replace(/'/g, "''");
-  const r = await runPS(`${USER32} Add-Type -AssemblyName System.Windows.Forms,System.Drawing;
+  const r = await runPS(`${USER32} $ErrorActionPreference='Stop'; Add-Type -AssemblyName System.Windows.Forms,System.Drawing; try {
 $b=[System.Windows.Forms.SystemInformation]::VirtualScreen; $bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height;
 $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($b.Left,$b.Top,0,0,$bmp.Size);
 $w=[Math]::Min(${largura},$b.Width); $h=[int]($b.Height*$w/$b.Width); $s=New-Object System.Drawing.Bitmap $bmp,$w,$h;
-$enc=[System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders()|?{$_.MimeType -eq 'image/jpeg'}; $p=New-Object System.Drawing.Imaging.EncoderParameters 1;
-$p.Param[0]=New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality),[long]70; $s.Save('${lit}',$enc,$p);
+$s.Save('${lit}',[System.Drawing.Imaging.ImageFormat]::Jpeg);
 $t=New-Object System.Text.StringBuilder 256; [U32]::GetWindowText([U32]::GetForegroundWindow(),$t,256)|Out-Null;
-"{0}x{1}|{2}x{3}|{4}" -f $b.Width,$b.Height,$w,$h,$t.ToString()`, { timeoutMs: 30000 });
-  if (!r.ok || !fs.existsSync(file)) throw new Error(r.erro || "falha ao capturar a tela");
-  const [real, red, janela] = r.saida.split("|");
+"{0}x{1}|{2}x{3}|{4}|{5}|{6}" -f $b.Width,$b.Height,$w,$h,$b.Left,$b.Top,$t.ToString()
+} catch { Write-Output ("ERROR: "+$_.Exception.Message); exit 1 } finally { if($s){$s.Dispose()};if($g){$g.Dispose()};if($bmp){$bmp.Dispose()} }`, { timeoutMs: 30000 });
+  if (!r.ok || !fs.existsSync(file)) { if(fs.existsSync(file))fs.unlinkSync(file); throw new Error(r.erro || r.saida || "falha ao capturar a tela"); }
+  const bytes = fs.readFileSync(file);
+  if (bytes.length < 16 || bytes[0] !== 0xff || bytes[1] !== 0xd8) { fs.unlinkSync(file); throw new Error("Captura invalida: imagem JPEG vazia ou truncada"); }
+  const [real, red, ox, oy, ...titulo] = r.saida.split("|");
+  const janela=titulo.join("|").trim(), origemX=Number(ox), origemY=Number(oy);
+  if(!Number.isInteger(origemX)||!Number.isInteger(origemY)) throw new Error("Origem da tela invalida");
   // limpa capturas antigas (mantém 30)
   const all = fs.readdirSync(SHOTS).sort();
   for (const f of all.slice(0, Math.max(0, all.length - 30))) try { fs.unlinkSync(path.join(SHOTS, f)); } catch {}
-  return { arquivo: file, telaReal: real, imagem: red, janelaAtiva: janela, base64: fs.readFileSync(file).toString("base64") };
+  return { arquivo: file, telaReal: real, imagem: red, janelaAtiva: janela, origemX, origemY, base64: bytes.toString("base64") };
 }
 
 // x,y na escala da captura (imagem reduzida) → convertidos para a tela real
-export async function mouseClick(x, y, { botao = "esquerdo", duplo = false, escala = 1 } = {}) {
-  const X = Math.round(x * escala), Y = Math.round(y * escala);
+export function coordenadasTela(x,y,{escala=1,escalaX=escala,escalaY=escala,origemX=0,origemY=0}={}) {
+  if(![x,y,escalaX,escalaY,origemX,origemY].every(Number.isFinite)||escalaX<=0||escalaY<=0)throw new Error("Coordenadas invalidas");
+  return { X:origemX+Math.floor(x*escalaX), Y:origemY+Math.floor(y*escalaY) };
+}
+export async function mouseClick(x,y,{botao="esquerdo",duplo=false,escala=1,escalaX=escala,escalaY=escala,origemX=0,origemY=0,janelaEsperada}={}) {
+  const {X,Y}=coordenadasTela(x,y,{escalaX,escalaY,origemX,origemY});
   const down = botao === "direito" ? "0x0008" : "0x0002", up = botao === "direito" ? "0x0010" : "0x0004";
   const click = `[U32]::mouse_event(${down},0,0,0,[UIntPtr]::Zero); Start-Sleep -Milliseconds 40; [U32]::mouse_event(${up},0,0,0,[UIntPtr]::Zero);`;
-  const r = await runPS(`${USER32} [U32]::SetCursorPos(${X},${Y}) | Out-Null; Start-Sleep -Milliseconds 80; ${click} ${duplo ? "Start-Sleep -Milliseconds 90; " + click : ""} 'ok'`);
+  if (typeof janelaEsperada !== "string") throw new Error("Captura atual obrigatoria antes do clique.");
+  const esperado = Buffer.from(janelaEsperada,"utf8").toString("base64");
+  const guard = "$h=[U32]::GetForegroundWindow();$t=New-Object System.Text.StringBuilder 256;[U32]::GetWindowText($h,$t,256)|Out-Null;if($t.ToString() -cne [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('" + esperado + "')){throw 'Janela alterada'};";
+  const r = await runPS(`${USER32} ${guard} if(-not [U32]::SetCursorPos(${X},${Y})){throw 'Falha ao posicionar cursor'}; Start-Sleep -Milliseconds 80; ${guard} ${click} ${duplo ? "Start-Sleep -Milliseconds 90; " + guard + click : ""} 'ok'`);
   if (!r.ok) throw new Error(r.erro);
   return `clicado em ${X},${Y}`;
 }

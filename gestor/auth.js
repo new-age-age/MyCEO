@@ -6,6 +6,7 @@
 // ============================================================
 import crypto from "crypto";
 import { db, now, uid, audit } from "./db.js";
+import { bus } from "./permissions.js";
 
 const COOKIE = "jays_dev";
 const sha = s => crypto.createHash("sha256").update(s).digest("hex");
@@ -86,7 +87,7 @@ export function createAuth({ senha, legacyToken }) {
 
   function logout(req, res) {
     const d = deviceFromToken(parseCookies(req)[COOKIE]);
-    if (d) db.prepare("UPDATE devices SET revogado=1 WHERE id=?").run(d.id);
+    if (d) revokeDevice(d.id, "logout");
     res.setHeader("Set-Cookie", `${COOKIE}=; Path=/; Max-Age=0`);
     res.json({ ok: true });
   }
@@ -95,4 +96,4 @@ export function createAuth({ senha, legacyToken }) {
 }
 
 export function listDevices() { return db.prepare("SELECT id,nome,agente,criado,visto,ip,revogado FROM devices ORDER BY visto DESC").all(); }
-export function revokeDevice(id, quem = "usuario") { audit(quem, "dispositivo_revogado", id); return db.prepare("UPDATE devices SET revogado=1 WHERE id=?").run(id).changes > 0; }
+export function revokeDevice(id, quem = "usuario") { audit(quem, "dispositivo_revogado", id); const changed = db.prepare("UPDATE devices SET revogado=1 WHERE id=?").run(id).changes > 0; if (changed) { db.prepare("DELETE FROM push_subs WHERE device=?").run(id); bus.emit("device_revoked", { id }); } return changed; }

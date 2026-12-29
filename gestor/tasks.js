@@ -21,10 +21,11 @@ import { notify } from "./notify.js";
 import { redact } from "./security.js";
 import { impressaoDigital, avaliarProgresso } from "./progresso.js";
 import { modelosGratis, proximoModelo } from "./modelos.js";
+import { recursosDisponiveis } from "./resource-guard.js";
 
 const LIMITES = { claude: 1, claude_gratis: 1, codex: 1, powershell: 2 };
-const MAX_PESADAS = 2;          // claude+codex simultâneos no total
-const RAM_MIN_MB = 700;         // não inicia executor pesado com menos RAM livre que isso
+const MAX_PESADAS = 1;          // claude+codex simultâneos no total
+const RAM_MIN_MB = 3072;         // não inicia executor pesado com menos RAM livre que isso
 const TIMEOUT_MIN = { claude: 45, claude_gratis: 45, codex: 45, powershell: 30 };
 const running = new Map();      // taskId -> { proc, executor }
 const pendingPrompt = new Map(); // taskId -> próxima mensagem para a sessão do executor (correção/nova instrução)
@@ -46,13 +47,13 @@ export const ESTADOS = {
 export const ATIVOS = ["fila", "aguardando_execucao", "enviada", "recebida", "executando", "verificando", "aguardando", "aguardando_modelo"];
 const TRANSICOES = {
   fila: ["aguardando_execucao", "enviada", "executando", "cancelada", "bloqueada"],
-  aguardando_execucao: ["fila", "enviada", "executando", "cancelada"],
+  aguardando_execucao: ["fila", "enviada", "executando", "cancelada", "bloqueada"],
   enviada: ["recebida", "executando", "verificando", "aguardando_modelo", "bloqueada", "falhou", "cancelada", "interrompida", "fila"],
-  recebida: ["executando", "verificando", "aguardando_modelo", "falhou", "cancelada", "interrompida", "fila"],
-  executando: ["verificando", "aguardando_modelo", "falhou", "cancelada", "interrompida", "fila"],
-  verificando: ["concluida", "nao_confirmada", "falhou", "fila", "cancelada", "aguardando_modelo"],
-  aguardando_modelo: ["fila", "cancelada"],
-  aguardando: ["fila", "cancelada"],
+  recebida: ["executando", "verificando", "aguardando_modelo", "falhou", "cancelada", "interrompida", "fila", "bloqueada"],
+  executando: ["verificando", "aguardando_modelo", "falhou", "cancelada", "interrompida", "fila", "bloqueada"],
+  verificando: ["concluida", "nao_confirmada", "falhou", "fila", "cancelada", "aguardando_modelo", "bloqueada"],
+  aguardando_modelo: ["fila", "cancelada", "bloqueada"],
+  aguardando: ["fila", "cancelada", "bloqueada"],
   nao_confirmada: ["fila", "cancelada", "concluida"],
   concluida: ["fila"], falhou: ["fila", "cancelada"], bloqueada: ["fila", "cancelada"], interrompida: ["fila", "cancelada"], cancelada: [],
 };
@@ -74,6 +75,12 @@ function evid(id, chave, valor) {
   let e = {}; try { e = JSON.parse(t?.evidencias || "{}"); } catch {}
   if (Array.isArray(e[chave])) e[chave].push(valor); else if (e[chave] && typeof e[chave] === "object" && !Array.isArray(valor) && typeof valor === "object") e[chave] = { ...e[chave], ...valor }; else e[chave] = valor;
   upd(id, { evidencias: JSON.stringify(e).slice(0, 60000) });
+}
+function bloquearLegado(t) {
+  if (t.executor !== "claude_gratis" || t.estado === "bloqueada") return t;
+  if (running.has(t.id)) return t;
+  const motivo = "Executor legado desativado: OmniRoute removido; tarefa preservada sem redespacho ou fallback.";
+  return setEstado(t.id, "bloqueada", { progresso: motivo, veredito: "BLOQUEADA: " + motivo }, motivo);
 }
 function hashArquivo(f) { try { return crypto.createHash("sha256").update(fs.readFileSync(f)).digest("hex").slice(0, 16); } catch { return null; } }
 // limite de uso / cota do modelo do executor
@@ -99,6 +106,7 @@ export function activeTasks() {
 
 export function createTask({ executor, titulo, objetivo, diretorio = "", projeto = "", criterio = "", verificacao = "", origem = "gestor", max_tentativas = 2, arquivos = "", restricoes = "", instrucoes = "", testes = "", resultado_esperado = "", agente = "" }) {
   if (!["claude", "claude_gratis", "codex", "powershell"].includes(executor)) throw new Error("executor inválido (use claude, claude_gratis, codex ou powershell)");
+  if (emergencyActive()) throw new Error("Emergencia ativa; nenhuma nova tarefa foi criada.");
   if (!objetivo) throw new Error("objetivo obrigatório");
   const dir = diretorio ? resolvePath(diretorio) : "";
   if (dir && !fs.existsSync(dir)) throw new Error("diretório não existe: " + dir);
@@ -106,11 +114,18 @@ export function createTask({ executor, titulo, objetivo, diretorio = "", projeto
   const hash = crypto.createHash("sha1").update([executor, dir, objetivo.trim().toLowerCase()].join("|")).digest("hex");
   const dup = db.prepare(`SELECT id, estado FROM tasks WHERE hash=? AND estado IN (${ATIVOS.map(() => "?").join(",")})`).get(hash, ...ATIVOS);
   if (dup) return { ...getTask(dup.id), duplicada: true };
+  const incerta=db.prepare("SELECT * FROM tasks WHERE hash=? AND estado='interrompida' ORDER BY criado DESC").all(hash).find(temRecuperacaoIncerta);
+  if(incerta) return {...incerta,duplicada:true,reconciliacaoPendente:true};
+  if (executor === "claude_gratis") {
+    const bloqueada = db.prepare("SELECT id FROM tasks WHERE hash=? AND estado=\'bloqueada\'").get(hash);
+    if (bloqueada) return {...getTask(bloqueada.id),duplicada:true};
+  }
   const id = uid("t_");
   db.prepare(`INSERT INTO tasks(id,executor,titulo,objetivo,diretorio,projeto,criterio,verificacao,hash,origem,max_tentativas,briefing,criado,atualizado)
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(id, executor, (titulo || objetivo).slice(0, 120), objetivo, dir, projeto, criterio, verificacao, hash, origem, max_tentativas, briefing, now(), now());
   ev(id, "criada", `${executor}: ${titulo || objetivo.slice(0, 100)}`);
   audit(origem, "tarefa_criada", `${id} ${executor} ${objetivo.slice(0, 200)}`);
+  if (executor === "claude_gratis") return bloquearLegado(getTask(id));
   setImmediate(pump);
   return getTask(id);
 }
@@ -119,6 +134,7 @@ export function cancelTask(id, quem = "usuario") {
   const t = getTask(id);
   if (!t) throw new Error("tarefa não encontrada");
   const r = running.get(id);
+  if (temRecuperacaoIncerta(t) && !r && pidPodeEstarAtivo(t.pid)) throw new Error("Processo anterior ainda pode estar ativo; nao foi cancelado sem verificacao.");
   if (r) killTree(r.proc.pid);
   if ((TRANSICOES[t.estado] || []).includes("cancelada")) setEstado(id, "cancelada", { finalizado: now() }, "por " + quem);
   ev(id, "cancelada", "cancelada por " + quem);
@@ -126,7 +142,16 @@ export function cancelTask(id, quem = "usuario") {
   return getTask(id);
 }
 export function cancelAll(quem = "emergencia") {
-  for (const t of activeTasks()) try { cancelTask(t.id, quem); } catch {}
+  const solicitadas=[], pendentes=[];
+  for (const t of activeTasks()) {
+    try {
+      const atual=cancelTask(t.id,quem);
+      if(atual.estado==='cancelada')solicitadas.push(t.id);
+      if(atual.estado!=='cancelada'||(t.pid&&pidPodeEstarAtivo(t.pid)))pendentes.push(t.id);
+    } catch(e){pendentes.push(t.id);audit(quem,'cancelamento_pendente',t.id,'verificar',e.message)}
+  }
+  audit(quem,'parada_solicitada',JSON.stringify({solicitadas,pendentes}));
+  return {solicitadas,pendentes};
 }
 
 // ---------- Checkpoints (etapas concluídas, para retomada sem repetir trabalho) ----------
@@ -153,6 +178,7 @@ export function interromperTarefa(id, quem = "supervisor") {
     const r = running.get(id);
     if (r) interrompidos.add(id);
     if (r?.proc?.pid) killTree(r.proc.pid);
+    if(t.executor==="powershell"){checkpoint(id,"interrompida por "+quem,"interrompida");recuperarSemRepetir(getTask(id),"interrupcao de comando PowerShell");setImmediate(pump);return getTask(id);}
     // O slot só é liberado pelo close do processo; taskkill é assíncrono.
     checkpoint(id, "interrompida por " + quem, "interrompida");
     try {
@@ -188,11 +214,7 @@ export function contagemSemProgresso(id) {
 
 // Executor da próxima tentativa: claude_gratis sem progresso 2× troca para codex
 // (a não ser que o objetivo peça explicitamente para não fazer fallback: [sem_fallback])
-export function proximoExecutor(t) {
-  if (!t) return t?.executor || "";
-  if (t.executor === "claude_gratis" && !/\[sem_fallback\]/.test(t.objetivo || "") && contagemSemProgresso(t.id) >= 2) return "codex";
-  return t.executor;
-}
+export function proximoExecutor(t) { return t?.executor || ""; }
 
 // Tarefas em recebida/executando sem nenhum evento de atividade há GESTOR_SEM_PROGRESSO_MIN minutos
 // são interrompidas e devolvidas à fila, retomando do último checkpoint (com troca de executor quando couber).
@@ -288,10 +310,6 @@ async function verificarProgressoRealAgora(agora) {
         const retomada = interromperTarefa(t.id, "supervisor de progresso real");
         if (retomada?.estado !== "fila") continue;
         let executor = t.executor, objetivo = t.objetivo;
-        if (!/\[sem_fallback\]/i.test(objetivo)) {
-          if (executor === "claude_gratis" && !codexSemCota(agora)) executor = "codex";
-          else if (executor === "codex" && /limite do Codex/i.test(avaliacao.causa)) executor = "claude_gratis";
-        }
         if (executor === t.executor && !objetivo.includes("[NOVA ESTRATEGIA]")) {
           objetivo += "\n\n[NOVA ESTRATEGIA] implemente direto o menor passo verificavel, sem nova investigacao";
         }
@@ -321,6 +339,7 @@ export function followUp(id, mensagem, quem = "gestor") {
   const t = getTask(id);
   if (!t) throw new Error("tarefa não encontrada");
   if (["enviada", "recebida", "executando", "verificando"].includes(t.estado)) throw new Error(`tarefa ainda em andamento (${t.estado}); aguarde terminar ou cancele`);
+  if (temRecuperacaoIncerta(t) && pidPodeEstarAtivo(t.pid)) throw new Error("Processo anterior ainda pode estar ativo; reconcilie antes de retomar.");
   if (t.executor === "powershell") throw new Error("tarefas de PowerShell não aceitam nova instrução; crie outra tarefa");
   pendingPrompt.set(id, mensagem);
   setEstado(id, "fila", { objetivo: t.objetivo + "\n\n[NOVA INSTRUÇÃO de " + quem + "]\n" + mensagem, progresso: "nova instrução", veredito: "" }, "nova instrução de " + quem);
@@ -337,10 +356,11 @@ function killTree(pid) { try { spawn("taskkill", ["/pid", String(pid), "/t", "/f
 // da lista entra antes de a tarefa voltar para a fila.
 export async function retomarAguardandoModelo() {
   for (const t of db.prepare("SELECT * FROM tasks WHERE estado='aguardando_modelo'").all()) {
+    if (t.executor === "claude_gratis") { bloquearLegado(t); continue; }
     let e = {}; try { e = JSON.parse(t.evidencias || "{}"); } catch {}
     if (!e.retomar_em || Date.now() >= e.retomar_em) {
       try {
-        if (e.trocar_modelo) await aplicarTrocaModelo(t, "limite do modelo gratuito");
+        if (e.trocar_modelo) evid(t.id,"trocar_modelo",false);
         setEstado(t.id, "fila", { progresso: "retomando: nova tentativa após limite do modelo" }, "tempo de espera do limite encerrado");
       } catch (err) { ev(t.id, "erro", "retomada após limite do modelo falhou: " + err.message); }
     }
@@ -362,6 +382,9 @@ export async function pump() {
     await retomarAguardandoModelo();
     const fila = db.prepare("SELECT * FROM tasks WHERE estado IN ('fila','aguardando_execucao') ORDER BY criado").all();
     for (const t of fila) {
+      if (emergencyActive()) break;
+      if (t.executor === "claude_gratis") { bloquearLegado(t); continue; }
+      if (!recursosDisponiveis()) continue; // preserve foreground work; queue remains persistent
       if (running.has(t.id)) continue; // aguarda o encerramento do executor interrompido
       const emUso = [...running.values()].filter(r => r.executor === t.executor || (r.executor.startsWith("claude") && t.executor.startsWith("claude"))).length;
       const pesadas = [...running.values()].filter(r => r.executor !== "powershell").length;
@@ -390,20 +413,39 @@ export async function pump() {
 setInterval(pump, 15000).unref();
 
 // Recuperação após reinício do servidor/PC
+function recuperarSemRepetir(t, motivo) {
+  const detalhe = "Execucao anterior nao confirmada; nenhuma repeticao automatica. Confira o artefato e o processo antes de criar nova tarefa."; 
+  upd(t.id,{estado:"interrompida",progresso:detalhe,veredito:"PENDENTE: "+detalhe});
+  evid(t.id,"recuperacao_incerta",{estadoAnterior:t.estado,pid:t.pid||null,tentativas:t.tentativas,codigoRetorno:t.codigo_retorno??null,motivo,em:now()});
+  ev(t.id,"estado",t.estado+" -> interrompida: "+motivo+"; sem redisparo");
+  audit("recuperacao","tarefa_preservada_sem_repetir",t.id,motivo);
+  return getTask(t.id);
+}
+function temRecuperacaoIncerta(t){try{return !!JSON.parse(t?.evidencias||"{}").recuperacao_incerta}catch{return false}}
+function pidPodeEstarAtivo(pid){if(!Number.isInteger(pid)||pid<=0)return false;try{process.kill(pid,0);return true}catch(e){return e.code!=="ESRCH"}}
+
+// Uma interrupção transitória, uma recuperação de resultado incerto ou um
+// executor ainda vivo não permitem liberar a exclusividade da alteração.
+export function interrupcaoEncerrada(t) {
+  if (t?.estado !== "interrompida" || !Number.isSafeInteger(t.finalizado) ||
+      t.finalizado <= 0 || t.finalizado < t.iniciado ||
+      !Number.isInteger(t.tentativas) || !Number.isInteger(t.max_tentativas) ||
+      t.max_tentativas < 0 || t.tentativas <= t.max_tentativas ||
+      running.has(t.id) || !Number.isInteger(t.pid) || t.pid <= 0 || pidPodeEstarAtivo(t.pid)) return false;
+  try {
+    const provas = JSON.parse(t.evidencias);
+    return !!provas && typeof provas === "object" && !Array.isArray(provas) &&
+      !Object.hasOwn(provas, "recuperacao_incerta");
+  } catch { return false; }
+}
+
 export function recoverTasks() {
   const presas = db.prepare("SELECT * FROM tasks WHERE estado IN ('enviada','recebida','executando','verificando')").all();
   for (const t of presas) {
-    // o processo do executor morreu com o servidor: não há confirmação do que ele fez
-    upd(t.id, { estado: "interrompida", progresso: "interrompida por reinício do servidor" });
-    ev(t.id, "estado", `${t.estado} → interrompida: servidor reiniciou durante a execução`);
-    // reinício do servidor não é falha do executor: devolve a tentativa (até 5 reinícios por tarefa)
-    const reinicios = db.prepare("SELECT COUNT(*) n FROM task_events WHERE task=? AND texto LIKE '%servidor reiniciou durante%'").get(t.id).n;
-    const tentativas = reinicios <= 5 ? Math.max(0, t.tentativas - 1) : t.tentativas;
-    if (tentativas < t.max_tentativas + 1) {
-      setEstado(t.id, "fila", { progresso: "retomando após reinício", tentativas }, "retomada automática" + (t.sessao_executor ? " na mesma sessão" : ""));
-    } else upd(t.id, { finalizado: now() });
+    if (t.executor === "claude_gratis") { bloquearLegado(t); continue; }
+    recuperarSemRepetir(t,"servidor reiniciou durante a execucao");
   }
-  setTimeout(pump, 3000);
+  setTimeout(pump,3000);
   return presas.length;
 }
 
@@ -482,6 +524,7 @@ export function buildPrompt(t) {
 }
 
 function start(t) {
+  if (t.executor === "claude_gratis") { bloquearLegado(t); return; }
   const tentativas = t.tentativas + 1;
   // Cada tentativa recebe sua própria janela, sem herdar o tempo da anterior.
   salvarProgresso({ task: t.id, digital: "", checkpoints: listCheckpoints(t.id).length,
@@ -496,17 +539,10 @@ function start(t) {
   else if (sessao) prompt = "A execução anterior foi interrompida (reinício do servidor). Continue de onde parou e conclua:\n\n" + buildPrompt(t);
   else prompt = buildPrompt(t);
 
-  if (t.executor === "claude" || t.executor === "claude_gratis") {
+  if (t.executor === "claude") {
     const args = ["-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits", "--allowedTools", CLAUDE_TOOLS];
     if (sessao) args.push("--resume", sessao);
-    // claude_gratis: o mesmo Claude Code, com modelos gratuitos pelo OmniRoute (combo "gratis"), config separada
-    // t.modelo permite trocar o modelo concreto quando um deles entra em cooldown/429.
-    const modeloGratis = (t.modelo || "").trim() || "gratis";
-    const env = t.executor === "claude_gratis"
-      ? cleanEnv({ CLAUDE_CONFIG_DIR: path.join(os.homedir(), ".fcc", "claude-config"), ANTHROPIC_BASE_URL: "http://127.0.0.1:20128", ANTHROPIC_AUTH_TOKEN: "local-omniroute", ANTHROPIC_MODEL: modeloGratis, ANTHROPIC_DEFAULT_OPUS_MODEL: modeloGratis, ANTHROPIC_DEFAULT_SONNET_MODEL: modeloGratis, ANTHROPIC_DEFAULT_HAIKU_MODEL: modeloGratis, ANTHROPIC_SMALL_FAST_MODEL: modeloGratis, CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1", API_TIMEOUT_MS: "600000", DISABLE_AUTOUPDATER: "1" })
-      : cleanEnv({ CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1" });
-    if (t.executor === "claude_gratis") args.push("--model", modeloGratis);
-    proc = spawn("claude", args, { cwd, env, windowsHide: true });
+    proc = spawn("claude", args, {cwd,env:cleanEnv({CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:"1"}),windowsHide:true});
   } else if (t.executor === "codex") {
     const base = ["exec"];
     if (sessao) base.push("resume", sessao);
@@ -650,82 +686,18 @@ function recebidoTrabalho(texto) { return texto.length > 400; }
 // registra a evidência "troca_modelo" com {de, para, motivo} e limpa a marca
 // que pediu a troca. Os checkpoints da tarefa são preservados (a retomada
 // continua de onde parou).
-async function aplicarTrocaModelo(t, motivo) {
-  const de = t.modelo || "gratis";
-  const lista = await modelosGratis();
-  const para = proximoModelo(de, lista);
-  upd(t.id, { modelo: para });
-  ev(t.id, "troca_modelo", JSON.stringify({ de, para, motivo: String(motivo || "limite do modelo").slice(0, 300) }));
-  evid(t.id, "troca_modelo", { de, para, motivo: String(motivo || "limite do modelo").slice(0, 300), em: now() });
-  evid(t.id, "trocar_modelo", false);
-  let e0 = {}; try { e0 = JSON.parse(getTask(t.id)?.evidencias || "{}"); } catch {}
-  evid(t.id, "trocas_seguidas", Number(e0.trocas_seguidas || 0) + 1);
-  audit("gestor", "troca_modelo", `${t.id}: ${de} → ${para} (${motivo})`);
-  return { de, para };
+export async function forcarTrocaModelo(id) {
+  if (!getTask(id)) throw Error("Tarefa nao encontrada");
+  throw Error("Troca automatica de modelo desativada: rota OmniRoute removida.");
 }
-
-// Força a troca de modelo imediato: interrompe o processo em andamento e
-// agenda a retomada com o próximo modelo gratuito, sem perder checkpoints.
-export async function forcarTrocaModelo(id, motivo = "troca de modelo solicitada") {
-  const t = getTask(id);
-  if (!t) throw new Error("tarefa não encontrada");
-  const r = running.get(id);
-  if (r) {
-    interrompidos.add(id);          // o close do processo não chama finish
-    if (r.proc?.pid) killTree(r.proc.pid);
-  }
-  const troca = await aplicarTrocaModelo(t, motivo);
-  ev(id, "troca_modelo_forcada", JSON.stringify({ ...troca, motivo: String(motivo).slice(0, 300) }));
-  // retoma imediatamente com o novo modelo
-  try {
-    const atual = getTask(id);
-    if (atual.estado === "aguardando_modelo") setEstado(id, "fila", { progresso: "retomando com outro modelo" }, "troca de modelo");
-    else if (["enviada", "recebida", "executando"].includes(atual.estado)) {
-      // o processo foi interrompido acima: devolve a tarefa à fila para retomar do último checkpoint
-      setEstado(id, "fila", { progresso: "retomando com outro modelo" }, "troca de modelo");
-    } else if (atual.estado === "fila") upd(id, { progresso: "retomando com outro modelo" });
-  } catch (e) { ev(id, "erro", "forcarTrocaModelo: " + e.message); }
-  setImmediate(pump);
-  return { ...troca, tarefa: getTask(id) };
-}
-
-// Espera de 60 s antes de trocar de modelo: dá chance de o cooldown do modelo
-// atual expirar, mas não segura a tarefa por muito tempo.
-const ESPERA_TROCA_MODELO_MS = 60 * 1000;
-const MAX_TROCAS_SEGUIDAS = 6;
 
 export function aguardarModelo(id, motivo) {
-  const t = getTask(id);
-  const espera = Math.min(4 * 3600e3, 30 * 60e3 * Math.pow(2, Math.max(0, (t.tentativas || 1) - 1)));
-  // Claude Pro no limite: tenta a alternativa gratuita (mesmo Claude Code, modelos gratuitos do OmniRoute) se o objetivo permitir
-  if (t.executor === "claude" && !/\[sem_fallback\]/.test(t.objetivo)) {
-    upd(id, { executor: "claude_gratis", sessao_executor: "" });
-    ev(id, "fallback", "Claude Pro atingiu o limite de uso; trocando para Claude Code com modelos gratuitos (OmniRoute)");
-    audit("gestor", "fallback_modelo", `${id}: claude → claude_gratis`);
-    setEstado(id, "aguardando_modelo", { progresso: "limite do Claude Pro: usando alternativa gratuita" }, "limite de uso detectado");
-    evid(id, "limite_modelo", { executor: "claude", em: now(), motivo: String(motivo).slice(0, 300), retomar_em: 0 });
-    evid(id, "retomar_em", 0);
-  } else if (t.executor === "claude_gratis") {
-    // Modelo gratuito em cooldown/429: troca para o próximo modelo gratuito disponível.
-    // A troca acontece quando a tarefa volta da espera (ver pump) — o modelo novo
-    // é gravado em evidencias.troca_modelo com o próximo da lista.
-    // Proteção contra laço: depois de MAX_TROCAS_SEGUIDAS trocas sem sucesso (todos os
-    // modelos no limite), a espera passa a ser o backoff normal e o contador recomeça.
-    let ev0 = {}; try { ev0 = JSON.parse(t.evidencias || "{}"); } catch {}
-    const esgotou = Number(ev0.trocas_seguidas || 0) >= MAX_TROCAS_SEGUIDAS;
-    if (esgotou) evid(id, "trocas_seguidas", 0);
-    const retomar = Date.now() + (esgotou ? espera : ESPERA_TROCA_MODELO_MS);
-    setEstado(id, "aguardando_modelo", { progresso: esgotou ? `todos os modelos gratuitos no limite; nova tentativa em ${Math.round(espera / 60e3)} min` : "limite do modelo gratuito: trocando de modelo em 1 min" }, "limite de uso detectado");
-    evid(id, "limite_modelo", { executor: t.executor, modelo: t.modelo || "gratis", em: now(), motivo: String(motivo).slice(0, 300), trocar_modelo: true });
-    evid(id, "trocar_modelo", true);
-    evid(id, "retomar_em", retomar);
-    notify("Modelo no limite", `${t.titulo}: modelo ${t.modelo || "gratis"} indisponível; trocando para outro modelo gratuito`, { tipo: "info", chave: "limite:" + t.executor + ":" + t.id });
-    audit("gestor", "limite_modelo_gratis", `${id}: modelo ${t.modelo || "gratis"} no limite; troca agendada`);
-  } else {
-    setEstado(id, "aguardando_modelo", { progresso: `limite do modelo; nova tentativa em ${Math.round(espera / 60e3)} min` }, "limite de uso detectado");
-    evid(id, "retomar_em", Date.now() + espera);
-    notify("Modelo no limite", `${t.titulo}: aguardando o limite do ${t.executor} liberar (tarefa salva)`, { tipo: "info", chave: "limite:" + t.executor });
-  }
+  const t=getTask(id);
+  if(t.executor==="claude_gratis") return bloquearLegado(t);
+  const espera=Math.min(4*3600e3,30*60e3*Math.pow(2,Math.max(0,(t.tentativas||1)-1)));
+  setEstado(id,"aguardando_modelo",{progresso:"Limite do executor; tarefa e sessao preservadas."},"limite detectado");
+  evid(id,"retomar_em",Date.now()+espera);
+  evid(id,"limite_modelo",{executor:t.executor,em:now(),motivo:String(motivo).slice(0,300)});
   setImmediate(pump);
 }
 
@@ -820,4 +792,3 @@ async function finalizar(id, code, texto, antes, sessao) {
   notify(rev.aprovado ? "Tarefa concluída e verificada ✓" : estadoFinal === "nao_confirmada" ? "Tarefa sem confirmação" : "Tarefa com problema", `${t.titulo}: ${rev.motivo || ""}`.slice(0, 180), { tipo: rev.aprovado ? "sucesso" : "erro", chave: "task:" + id + ":" + fresh.tentativas });
   setImmediate(pump);
 }
-
