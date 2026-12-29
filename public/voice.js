@@ -18,6 +18,9 @@
   let ativo = false, estado = "parado", tentativas = 0, wakeLock = null;
   let stopEpoch = 0, epochAtual = 0, proximoTempo = 0, fontes = new Set(), fimTimer = null;
   let botTexto = "", lastPing = 0;
+  let pronto = false, geracao = 0, reconectar, prazo, avisoMic = "";
+  const windows = /^Win/i.test(navigator.userAgentData?.platform || navigator.platform);
+  const versao = new URL(document.currentScript.src).search;
 
   // ---------- Estado visual ----------
   function setEstado(s, info) {
@@ -25,7 +28,8 @@
     const orb = $("btnStart");
     orb.className = "orb" + (ativo ? " on st-" + s : "");
     $("orbLabel").textContent = ativo ? "STOP" : "START";
-    let txt = ESTADOS[s] || s;
+    let txt = s === "ouvindo" && !stream ? "Pronto para texto" : ESTADOS[s] || s;
+    orb.setAttribute("aria-label", ativo ? "Encerrar conversa" : "Iniciar conversa com o Gestor");
     if (s === "executando" && info) txt += ` <span style="opacity:.6">(${String(info).replace(/_/g, " ")})</span>`;
     $("voiceState").innerHTML = ativo ? txt : "&nbsp;";
   }
@@ -154,20 +158,37 @@
 
   // ---------- Conexão ----------
   function conectar() {
+    if (!ativo || ws) return;
+    clearTimeout(reconectar);
+    pronto = false;
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(`${proto}//${location.host}/ws/voz`);
-    ws.binaryType = "arraybuffer";
-    ws.onopen = () => { tentativas = 0; enviar(usarNavegador ? { type: "start", tts: "navegador" } : { type: "start" }); };
+    const socket = ws;
+    socket.binaryType = "arraybuffer";
+    clearTimeout(prazo);
+    prazo = setTimeout(() => {
+      if (ws !== socket || pronto) return;
+      $("homeSub").textContent = "Sem resposta do PC. Confira o Tailscale e toque em START.";
+      parar(true);
+    }, 35000);
+    ws.onopen = () => { if (socket !== ws) return; enviar(usarNavegador ? { type: "start", tts: "navegador" } : { type: "start" }); };
     ws.onmessage = ev => {
+      if (socket !== ws) return;
       if (typeof ev.data !== "string") return tocar(ev.data);
       const m = JSON.parse(ev.data);
       switch (m.type) {
         case "state": setEstado(m.state, m.info); break;
-        case "ready": $("homeSub").textContent = "Pode falar. Estou ouvindo."; break;
+        case "ready":
+          clearTimeout(prazo);
+          pronto = true;
+          tentativas = 0;
+          $("homeSub").textContent = stream ? "Pode falar. Estou ouvindo." : avisoMic;
+          break;
         case "partial": mostrarUser(m.text, true); break;
         case "user": mostrarUser(m.text, false); botTexto = ""; mostrarBot(""); $("liveSkills").textContent = ""; break;
         case "assistant_delta": botTexto += m.text; mostrarBot(botTexto); break;
-        case "assistant_done": if (m.text && !botTexto) mostrarBot(m.text); break;
+        case "idle_end": parar(true); $("homeSub").textContent="Conversa encerrada após um minuto de silêncio.";break;
+        case "assistant_done": if(m.ferramentas?.some(f=>f.nome==="especialista"))window.dispatchEvent(new Event("jays-perfis")); if (m.text && !botTexto) mostrarBot(m.text); break;
         case "skills": $("liveSkills").textContent = "Competências: " + m.skills.join(" · "); break;
         case "say": falarNavegador(m.epoch, m.text); break;
         case "duck": if (usarNavegador && speechSynthesis.speaking) speechSynthesis.pause(); if (gain) gain.gain.setTargetAtTime(0.25, ctx.currentTime, 0.03); break;
@@ -177,16 +198,27 @@
         case "approval": window.JaysPainel?.refreshApprovals(); break;
         case "metrics": $("homeMetrics").textContent = `latência: fala→1º áudio ${m.primeiroAudio} ms · ASR ${m.asrMs} ms · 1º texto ${m.primeiroTexto ?? "-"} ms`; break;
         case "taken": $("homeSub").textContent = "A conversa foi aberta em outro aparelho."; parar(true); break;
-        case "error": $("homeSub").textContent = "⚠ " + m.error; break;
+        case "error":
+          $("homeSub").textContent = m.error;
+          if (!pronto) parar(true);
+          break;
         case "pong": $("homeMetrics").dataset.rtt = Date.now() - m.t; break;
       }
     };
     ws.onclose = ev => {
+      if (socket !== ws) return;
+      clearTimeout(prazo);
+      pronto = false;
       ws = null;
-      if (!ativo || ev.code === 4001) return;
+      if (!ativo) return;
+      if (ev.code === 4001 || tentativas >= 3) {
+        parar(true);
+        $("homeSub").textContent = ev.code === 4001 ? "Conversa aberta em outro aparelho." : "Sem conex\u00e3o com o PC. Ligue o Tailscale e toque em START.";
+        return;
+      }
       setEstado("reconectando");
-      const espera = Math.min(10000, 800 * Math.pow(1.6, tentativas++));
-      setTimeout(() => { if (ativo) conectar(); }, espera);
+      $("homeSub").textContent = "Reconectando ao PC pelo Tailscale...";
+      reconectar = setTimeout(conectar, 800 * 2 ** tentativas++);
     };
     ws.onerror = () => {};
   }
@@ -200,6 +232,10 @@
       $("homeSub").textContent = "⚠ O microfone exige HTTPS. Abra pelo endereço https do Tailscale.";
       return;
     }
+    const id = ++geracao;
+    tentativas = 0;
+    pronto = false;
+    avisoMic = "Microfone desligado no Windows. Digite para conversar.";
     ativo = true; setEstado("preparando");
     $("homeSub").textContent = "Conectando ao Gestor…";
     // destrava a fala do navegador dentro do clique (exigência de gesto do usuário)
@@ -207,9 +243,10 @@
     try {
       // padrão: voz Piper do PC. Voz do navegador só se ativada: localStorage.setItem("jays.voz","navegador")
       vozLocal = IOS || !PREFERE_NAVEGADOR ? null : await carregarVozes();
+      if (id !== geracao) return;
       usarNavegador = !!vozLocal;
       stopEpoch = 0; epochAtual = 0;
-      if (navigator.audioSession) try { navigator.audioSession.type = "play-and-record"; } catch {}
+      if (!windows && navigator.audioSession) try { navigator.audioSession.type = "play-and-record"; } catch {}
       ctx = new (window.AudioContext || window.webkitAudioContext)();
       if (IOS) {
         saida = ctx.createMediaStreamDestination();
@@ -218,35 +255,56 @@
       }
       const retomada = ctx.resume();
       ctx.onstatechange = () => { if (ativo && ctx && ctx.state !== "running" && ctx.state !== "closed") ctx.resume().catch(() => {}); };
-      await retomada;
-      const AUDIO = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
-      stream = await navigator.mediaDevices.getUserMedia({ audio: AUDIO });
-      // "Mixagem estéreo"/"Stereo Mix" não é microfone: grava o próprio som do PC (o Gestor ouviria a si mesmo).
-      // Se for o padrão do Windows, troca por um microfone real; se não houver nenhum, avisa.
-      const LOOP = /mixagem est[ée]reo|stereo mix|what u hear|loopback/i;
-      if (LOOP.test(stream.getAudioTracks()[0]?.label || "")) {
-        const real = (await navigator.mediaDevices.enumerateDevices()).find(d => d.kind === "audioinput" && d.deviceId !== "default" && d.deviceId !== "communications" && !LOOP.test(d.label));
-        if (real) { stream.getTracks().forEach(t => t.stop()); stream = await navigator.mediaDevices.getUserMedia({ audio: { ...AUDIO, deviceId: { exact: real.deviceId } } }); }
-        else { stream.getTracks().forEach(t => t.stop()); stream = null; throw new Error("Nenhum microfone conectado a este computador (só existe a \"Mixagem estéreo\"). Conecte um fone com microfone ou use o celular."); }
+      const contexto = ctx;
+      retomada.catch(() => {});
+      if (!windows) try {
+        $("homeSub").textContent = "Autorize o microfone deste aparelho para falar.";
+        const entrada = await navigator.mediaDevices?.getUserMedia({
+          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }
+        });
+        if (id !== geracao) {
+          entrada?.getTracks().forEach(t => t.stop());
+          return;
+        }
+        if (!entrada) throw new Error("Microfone indispon\u00edvel neste navegador.");
+        stream = entrada;
+        stream.getAudioTracks()[0].onended = () => {
+          if (geracao !== id || !ativo) return;
+          parar(true);
+          $("homeSub").textContent = "O microfone desconectou. Toque em START para retomar.";
+        };
+        contexto.resume().catch(() => {});
+        player?.play().catch(() => {});
+        await contexto.audioWorklet.addModule("/mic-worklet.js" + versao);
+        if (id !== geracao) return;
+        src = ctx.createMediaStreamSource(stream);
+        node = new AudioWorkletNode(ctx, "mic-processor");
+        node.port.onmessage = e => {
+          if (e.data instanceof ArrayBuffer) { if (id === geracao && pronto && ws?.readyState === 1) ws.send(e.data); }
+          else if (e.data.level !== undefined) $("btnStart").style.setProperty("--lvl", (1 + Math.min(0.08, e.data.level * 0.25)).toFixed(3));
+        };
+        src.connect(node);
+        // o worklet precisa estar ligado a um destino para processar; volume zero
+        const mudo = ctx.createGain(); mudo.gain.value = 0; node.connect(mudo).connect(ctx.destination);
+      } catch (e) {
+        if (id !== geracao) return;
+        stream?.getTracks().forEach(t => t.stop());
+        stream = null;
+        avisoMic = e.name === "NotAllowedError"
+          ? "Microfone bloqueado. Permita o acesso no Safari e toque em STOP e START. Voc\u00ea pode digitar."
+          : "Falha no microfone (" + e.name + "). Digite ou tente novamente pelo Safari.";
       }
-      // no iOS, abrir o microfone pode suspender o áudio: retoma de novo
-      try { await ctx.resume(); } catch {}
-      if (player) player.play().catch(() => {});
-      await ctx.audioWorklet.addModule("/mic-worklet.js?v=1");
-      src = ctx.createMediaStreamSource(stream);
-      node = new AudioWorkletNode(ctx, "mic-processor");
-      node.port.onmessage = e => {
-        if (e.data instanceof ArrayBuffer) { if (ws && ws.readyState === 1) ws.send(e.data); }
-        else if (e.data.level !== undefined) $("btnStart").style.setProperty("--lvl", (1 + Math.min(0.08, e.data.level * 0.25)).toFixed(3));
-      };
-      src.connect(node);
-      // o worklet precisa estar ligado a um destino para processar; volume zero
-      const mudo = ctx.createGain(); mudo.gain.value = 0; node.connect(mudo).connect(ctx.destination);
+      if (id !== geracao) return;
       gain = ctx.createGain(); gain.connect(saida || ctx.destination);
-      try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
+      $("homeSub").textContent = "Preparando a voz no PC. Aguarde...";
       conectar();
+      navigator.wakeLock?.request("screen").then(lock => {
+        if (id === geracao) wakeLock = lock;
+        else lock.release();
+      }).catch(() => {});
       $("btnStart").classList.add("level");
     } catch (e) {
+      if (id !== geracao) return;
       ativo = false; setEstado("parado");
       $("homeSub").textContent = e.name === "NotAllowedError" ? "⚠ Permita o uso do microfone para conversar." : "⚠ " + e.message;
       limpar();
@@ -258,15 +316,18 @@
     try { stream?.getTracks().forEach(t => t.stop()); } catch {}
     try { if (player) { player.pause(); player.srcObject = null; } } catch {}
     try { ctx?.close(); } catch {}
+    if (!windows && navigator.audioSession) try { navigator.audioSession.type = "auto"; } catch {}
     try { wakeLock?.release(); } catch {}
     pararNavegador();
     node = src = stream = ctx = gain = wakeLock = saida = player = null;
-    fontes.clear();
+    fontes.clear(); proximoTempo = 0;
   }
 
   // ---------- STOP: encerra a voz; tarefas continuam no PC ----------
   function parar(silencioso) {
-    ativo = false;
+    geracao++;
+    ativo = pronto = false;
+    clearTimeout(reconectar); clearTimeout(prazo); clearTimeout(fimTimer);
     try { ws?.close(1000, "stop"); } catch {}
     ws = null;
     limpar();
@@ -281,7 +342,7 @@
       try { await ctx?.resume(); } catch {}
       try { await player?.play(); } catch {}
       if (!wakeLock) try { wakeLock = await navigator.wakeLock?.request("screen"); } catch {}
-      if (!ws) conectar();
+      if (!ws && gain) conectar();
     }
   });
   setInterval(() => { if (ws && ws.readyState === 1) enviar({ type: "ping", t: Date.now() }); }, 10000);
@@ -291,20 +352,39 @@
     e.preventDefault();
     const t = $("homeInput").value.trim();
     if (!t) return;
+    if (ativo && (!pronto || ws?.readyState !== 1)) {
+      $("homeSub").textContent = "Aguarde a conex\u00e3o antes de enviar. O texto foi mantido.";
+      return;
+    }
     $("homeInput").value = "";
     if (ativo && ws?.readyState === 1) { enviar({ type: "text", text: t }); return; }
     mostrarUser(t, false); botTexto = ""; mostrarBot("…");
-    const r = await fetch("/api/gestor/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ texto: t }) });
-    const dec = new TextDecoder(); let buf = ""; botTexto = "";
-    for await (const ch of r.body) {
-      buf += dec.decode(ch, { stream: true });
-      const parts = buf.split("\n\n"); buf = parts.pop();
-      for (const p of parts) {
-        if (!p.startsWith("data: ")) continue;
-        const ev = JSON.parse(p.slice(6));
-        if (ev.type === "delta") { botTexto += ev.text; mostrarBot(botTexto); }
-        else if (ev.type === "error") mostrarBot("⚠ " + ev.error);
+    try {
+      const r = await fetch("/api/gestor/chat", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ texto: t }) });
+      if (r.status === 401) { location.href = "/login.html"; return; }
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      const reader = r.body.getReader();
+      const dec = new TextDecoder();
+      let buf = "";
+      botTexto = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const parts = buf.split("\n\n"); buf = parts.pop();
+        for (const p of parts) {
+          if (!p.startsWith("data: ")) continue;
+          const ev = JSON.parse(p.slice(6));
+          if (ev.type==="done"&&ev.ferramentas?.some(f=>f.nome==="especialista"))window.dispatchEvent(new Event("jays-perfis"));
+          if(ev.type==="state"&&ev.state==="executando")mostrarBot(ev.info+"…");
+          if (ev.type === "delta") { botTexto += ev.text; mostrarBot(botTexto); }
+          if (ev.type === "error") { mostrarBot(ev.error); return; }
+        }
       }
+    } catch {
+      mostrarBot("Falha na conex\u00e3o. Verifique o Tailscale e tente novamente.");
+      if (!$("homeInput").value) $("homeInput").value = t;
+      return;
     }
     // fora da conversa por voz, a resposta digitada também é falada com a voz local do navegador
     if (PREFERE_NAVEGADOR && TEM_WEBSPEECH && !IOS && botTexto.trim()) {

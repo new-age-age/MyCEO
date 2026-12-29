@@ -24,7 +24,16 @@ function saveHistories() {
 }
 
 // ---------- Boot ----------
+async function atualizarEspecialistas(){
+  const r=await fetch('/api/agents');if(!r.ok)return;
+  const dados=await r.json();
+  agents=dados;
+  for(const a of agents)histories[a.id]??=[];
+  renderSidebar();renderSelect();renderOffice();
+}
+window.addEventListener('jays-perfis',()=>atualizarEspecialistas().catch(()=>{}));
 async function boot() {
+  fetch('/api/gestor/preparar-modelo',{method:'POST'}).catch(()=>{});
   loadHistories();
   const r = await fetch("/api/agents");
   if (r.status === 401) { window.location.href = "/login.html"; return; }
@@ -199,7 +208,7 @@ $("composer").addEventListener("submit", async e => {
       const resp = await fetch("/api/gestor/chat", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ texto: filePath ? `${text}\n[arquivo anexado no PC: ${filePath}]` : text })
+        body: JSON.stringify({ texto: text, ...(filePath && { anexoLocal: userMsg.file }) })
       });
       if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || "Erro " + resp.status);
       const reader = resp.body.getReader();
@@ -215,6 +224,7 @@ $("composer").addEventListener("submit", async e => {
           if (!p.startsWith("data: ")) continue;
           try {
             const ev = JSON.parse(p.slice(6));
+            if(ev.type==="done"&&ev.ferramentas?.some(f=>f.nome==="especialista"))window.dispatchEvent(new Event("jays-perfis"));
             if (ev.type === "delta") append(ev.text);
             else if (ev.type === "state" && ev.state === "executando") statusMap[a.id] = { state: "working", task: "executando: " + ev.info };
             else if (ev.type === "error") append("\n⚠ " + ev.error);
@@ -238,14 +248,14 @@ $("composer").addEventListener("submit", async e => {
       }
     } else {
       // -------- Motor proxy (chat direto) --------
-      const msgs = hist.filter(m => m.content).map(m => ({
+      const msgs = hist.filter(m => m.content || m === userMsg).map(m => ({
         role: m.role === "user" ? "user" : "assistant",
-        content: m.file ? `[arquivo anexado: ${m.file}]\n${m.content}` : m.content
+        content: m.file && a.engine !== "local" ? `[arquivo anexado: ${m.file}]\n${m.content}` : m.content
       }));
       const resp = await fetch("/api/chat", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ agentId: a.id, messages: msgs })
+        body: JSON.stringify({ agentId: a.id, messages: msgs, ...(a.engine === "local" && filePath && { anexoLocal: userMsg.file }) })
       });
       if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || "Erro " + resp.status);
       const reader = resp.body.getReader();
@@ -311,9 +321,15 @@ $("fileInput").onchange = async () => {
 $("attachRemove").onclick = () => { attachedFile = null; hide("attachBar"); };
 
 // ---------- Microfone (voz → texto) ----------
+const windowsSemMicrofone = /^Win/i.test(navigator.userAgentData?.platform || navigator.platform);
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (windowsSemMicrofone) {
+  $("btnMic").disabled = true;
+  $("btnMic").title = "Microfone desligado no Windows";
+}
 let rec = null, recording = false;
 $("btnMic").onclick = () => {
+  if (windowsSemMicrofone) return;
   if (!SR) { alert("Reconhecimento de voz não disponível nesse navegador. Usa o Chrome."); return; }
   if (recording) { rec.stop(); return; }
   rec = new SR();
@@ -353,7 +369,86 @@ function speak(text, btn) {
 speechSynthesis.getVoices(); // força carregar vozes
 
 // ---------- Drawer: perfil / novo agente ----------
+function renderPromptsAgentes(visible) {
+  const panel = $("promptsAgentes");
+  panel.hidden = !visible;
+  panel.replaceChildren();
+  if (!visible) return;
+
+  const title = document.createElement("h4");
+  title.textContent = "Prompts dos agentes";
+  panel.appendChild(title);
+
+  const meta = document.createElement("details");
+  const metaTitle = document.createElement("summary");
+  const campo = document.createElement("textarea");
+  const salvar = document.createElement("button");
+  const status = document.createElement("p");
+  metaTitle.textContent = "Prompt do Meta-agente";
+  campo.setAttribute("aria-label", metaTitle.textContent);
+  campo.rows = 8;
+  campo.maxLength = 32000;
+  campo.disabled = true;
+  salvar.type = "button";
+  salvar.textContent = "Salvar prompt do Meta-agente";
+  salvar.disabled = true;
+  status.setAttribute("role", "status");
+  meta.append(metaTitle, campo, salvar, status);
+  panel.appendChild(meta);
+
+  let anterior;
+  fetch("/api/gestor/prompt-meta")
+    .then(resp => {
+      if (!resp.ok) throw new Error();
+      return resp.json();
+    })
+    .then(({ prompt }) => {
+      anterior = prompt;
+      campo.value = prompt;
+      campo.disabled = salvar.disabled = false;
+    })
+    .catch(() => { status.textContent = "Não foi possível carregar o prompt."; });
+
+  salvar.onclick = async () => {
+    campo.disabled = salvar.disabled = true;
+    status.textContent = "Salvando…";
+    try {
+      const prompt = campo.value.replace(/\n/g, anterior.includes("\r\n") ? "\r\n" : "\n");
+      const resp = await fetch("/api/gestor/prompt-meta", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ prompt, anterior })
+      });
+      const dados = await resp.json();
+      if (!resp.ok) throw new Error(dados.error || "Erro ao salvar.");
+      anterior = dados.prompt;
+      status.textContent = "Salvo. O novo prompt vale para o próximo pedido ao Meta-agente.";
+    } catch (erro) {
+      status.textContent = erro.message;
+    } finally {
+      campo.disabled = salvar.disabled = false;
+    }
+  };
+  const sortedAgents = [...agents].sort((a, b) => a.nome.localeCompare(b.nome, "pt-BR"));
+  for (const a of sortedAgents) {
+    const details = document.createElement("details");
+    const name = document.createElement("summary");
+    const prompt = document.createElement("pre");
+    name.textContent = a.nome;
+    prompt.style.whiteSpace = "pre-wrap";
+    prompt.style.overflowWrap = "anywhere";
+    prompt.textContent = a.systemPrompt?.trim() ? a.systemPrompt : "Sem prompt cadastrado.";
+    details.append(name, prompt);
+    panel.appendChild(details);
+  }
+}
+
+$("gestorPerfilAbrir").onclick = () => openDrawer("edit", "gestor");
+
 function openDrawer(mode, id) {
+  renderPromptsAgentes(mode === "edit" && id === "gestor");
+  const local=mode==='edit'&&agent(id)?.engine==='local';
+  for(const key of ['fNome','fFuncao','fSkills','fEngine','fPrompt','fotoInput','btnSave'])$(key).disabled=local;
   drawerMode = mode; drawerAgentId = id || null; fotoFile = null;
   $("saveStatus").textContent = "";
   if (mode === "edit") {
@@ -366,7 +461,8 @@ function openDrawer(mode, id) {
     $("fSkills").value = (a.skills || []).join(", ");
     $("fEngine").value = a.engine || "proxy";
     $("fPrompt").value = a.systemPrompt || "";
-    $("btnDelete").hidden = (a.id === "gestor");
+    $("btnDelete").hidden = local || (a.id === "gestor");
+    if(local)$("saveStatus").textContent="Para revisar, diga ao Gestor: Melhore o agente "+a.nome+", seguido da alteração.";
   } else {
     $("drawerTitle").textContent = "Adicionar Agente";
     $("fAvatar").src = "/avatars/agente2.jpg";
@@ -541,3 +637,333 @@ function closeSidebarMobile() {
   hide("sideBackdrop");
 }
 $("sideBackdrop").onclick = closeSidebarMobile;
+
+
+// Gestor local: conversa, agentes e evidências dos testes.
+(() => {
+  const el = id => document.getElementById(id);
+  const dialogo = el('metaJanela');
+  const pedido = el('metaPedido');
+  const lista = el('metaLista');
+  const estado = el('metaResultado');
+  const conversa = el('metaConversa');
+  const historico = el('metaHistorico');
+  let controlador, perfis = [];
+
+  const node = (tag, texto = '', classe) => {
+    const elemento = document.createElement(tag);
+    elemento.textContent = texto;
+    if (classe) elemento.className = classe;
+    return elemento;
+  };
+  const botao = (texto, acao) => {
+    const b = node('button', texto);
+    b.type = 'button';
+    b.onclick = () => Promise.resolve().then(acao).catch(e => { estado.textContent = e.message; });
+    return b;
+  };
+
+  async function carregar() {
+    const resposta = await fetch('/api/gestor/meta', { cache: 'no-store' });
+    if (!resposta.ok) throw Error('Não foi possível carregar os agentes. Confira a conexão com o Jays.');
+    perfis = await resposta.json();
+    desenhar();
+  }
+
+  function desenhar() {
+    lista.replaceChildren();
+    const visiveis = historico.checked ? perfis : perfis.filter(p => p.ativo);
+    if (!visiveis.length) lista.append(node('p', 'Descreva acima a tarefa do primeiro agente.', 'resumo'));
+    for (const p of visiveis) {
+      const artigo = node('article');
+      artigo.dataset.perfil = p.perfil;
+      const titulo = node('h3', p.nome + ' · v' + p.versao);
+      titulo.append(node('small', p.ativo ? 'Ativo' : 'Anterior', p.ativo ? 'ativa' : ''));
+      artigo.append(titulo, node('p', p.objetivo));
+      if (p.passos) artigo.append(node('p', p.passos.map(x => x.nome + ' v' + x.versao).join(' → '), 'resumo'));
+      const botoes = node('div', '', 'meta-botoes');
+      if (p.ativo) {
+        botoes.append(botao('Abrir chat', async () => {
+          await atualizarEspecialistas();
+          dialogo.close();
+          document.querySelector('[data-view="chat"]').click();
+          el('agentSelect').value = p.perfil;
+          el('agentSelect').dispatchEvent(new Event('change'));
+          el('input').focus();
+        }), botao('Testar', () => enviar({ texto: 'Teste o agente ' + p.nome })));
+        if (p.ultimo) botoes.append(botao('Corrigir último resultado', () => correcao(p, artigo)));
+        artigo.append(botoes);
+      }
+      if (p.resultados.length) {
+        const aprovados = p.resultados.filter(t => t.ok).length;
+        const details = node('details');
+        details.append(node('summary', aprovados + '/' + p.resultados.length + ' testes passaram'));
+        const tabela = node('table');
+        const cabecalho = node('tr');
+        for (const label of ['Entrada', 'Esperado', ...(p.anterior ? ['Antes'] : []), 'Obtido']) cabecalho.append(node('th', label));
+        tabela.append(cabecalho);
+        for (const [i, t] of p.resultados.entries()) {
+          const linha = node('tr');
+          const entrada = node('td', t.entrada);
+          if (p.fontes?.[i]) entrada.append(node('small', ' · ' + p.fontes[i]));
+          linha.append(entrada, node('td', t.esperado ?? ''));
+          if (p.anterior) {
+            const anterior = p.anterior.find(r => r.entrada === t.entrada);
+            linha.append(node('td', anterior?.resposta ?? anterior?.erro ?? '—', anterior && !anterior.ok ? 'falha' : ''));
+          }
+          linha.append(node('td', t.resposta ?? t.erro ?? '—', t.ok ? 'ativa' : 'falha'));
+          tabela.append(linha);
+        }
+        details.append(tabela);
+        if (p.tentativas) details.append(node('p', 'Tentativas de implementação • ' + p.tentativas, 'resumo'));
+        if (p.licao) details.append(node('p', p.licao, 'resumo'));
+        if (p.corrigiuUso) details.append(node('p', 'Execução corrigida • ' + p.corrigiuUso, 'resumo'));
+        artigo.append(details);
+      }
+      if (p.hash || p.id) {
+        const detalhes = node('details');
+        detalhes.append(node('summary', p.codigo ? 'Ver código e identificação' : 'Ver identificação'));
+        if (p.codigo) detalhes.append(node('pre', p.codigo), node('p', 'SHA-256 • ' + p.hash, 'resumo'));
+        detalhes.append(node('p', 'Execução • ' + p.id, 'resumo'));
+        artigo.append(detalhes);
+      }
+      lista.append(artigo);
+    }
+  }
+
+  async function correcao(perfil, artigo) {
+    artigo.querySelector('.meta-correcao')?.remove();
+    const uso = await fetch('/api/gestor/meta/uso/' + encodeURIComponent(perfil.perfil) + '/' + encodeURIComponent(perfil.ultimo.id));
+    if (!uso.ok) throw Error('Execute o agente de novo para recuperar o último resultado.');
+    const dados = await uso.json();
+    const form = node('form', '', 'meta-correcao');
+    const campo = node('textarea');
+    campo.rows = 2;
+    campo.id = 'corrigir-' + dados.id;
+    campo.required = true;
+    campo.maxLength = 6000;
+    const label = node('label', 'O que o agente deveria ter devolvido?');
+    label.htmlFor = campo.id;
+    form.append(node('small', 'Entrada da execução'), node('pre', dados.entrada), node('small', 'Resposta obtida'),
+      node('pre', dados.resposta ?? dados.erro), label, campo,
+      botao('Corrigir e testar', async () => {
+        if (!campo.reportValidity()) return;
+        await enviar({ correcao: { perfil: perfil.perfil, uso: dados.id, esperado: campo.value } }, 'Corrija a execução de ' + perfil.nome + ' para retornar ' + campo.value);
+      }));
+    form.onsubmit = e => e.preventDefault();
+    artigo.append(form);
+    campo.focus();
+  }
+
+  function mensagem(texto, classe) {
+    const p = node('p', texto, classe);
+    conversa.append(p);
+    while (conversa.childElementCount > 20) conversa.firstChild.remove();
+    conversa.scrollTop = conversa.scrollHeight;
+    return p;
+  }
+
+  async function enviar(dados, exibicao = dados.texto) {
+    if (controlador || (!dados.texto && !dados.correcao)) return;
+    const ctl = new AbortController();
+    controlador = ctl;
+    el('metaEnviar').disabled = true;
+    el('metaParar').hidden = false;
+    estado.textContent = 'Preparando…';
+    mensagem(exibicao, 'pedido');
+    let resposta, concluido = false, resto = '';
+    try {
+      const r = await fetch('/api/gestor/chat', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...dados, modo: 'meta' }), signal: ctl.signal
+      });
+      if (!r.ok) throw Error((await r.json().catch(() => ({}))).error || 'Falha de conexão ' + r.status);
+      const reader = r.body.getReader(), decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const eventos = (resto + decoder.decode(value, { stream: true })).split('\n\n');
+        resto = eventos.pop();
+        for (const evento of eventos) {
+          if (!evento.startsWith('data: ')) continue;
+          const ev = JSON.parse(evento.slice(6));
+          if (ev.type === 'error') throw Error(ev.error);
+          if (ev.type === 'state') estado.textContent = (ev.info || ev.state) + '…';
+          if (ev.type === 'delta') {
+            resposta ||= mensagem('');
+            resposta.textContent += ev.text;
+            conversa.scrollTop = conversa.scrollHeight;
+          } else if (ev.type === 'done') {
+            concluido = true;
+            resposta ||= mensagem('');
+            resposta.textContent = ev.texto || resposta.textContent;
+          }
+        }
+      }
+      if (!concluido) throw Error('A conexão caiu. Veja a versão ativa antes de repetir.');
+      estado.textContent = '';
+      await Promise.all([carregar(), atualizarEspecialistas()]);
+    } catch (erro) {
+      estado.textContent = ctl.signal.aborted ? 'Pedido interrompido. Confira a versão ativa.' : erro.message;
+      if (ctl.signal.aborted) await carregar().catch(() => {});
+    } finally {
+      controlador = undefined;
+      el('metaEnviar').disabled = false;
+      el('metaParar').hidden = true;
+    }
+  }
+
+  el('metaAbrir').onclick = () => {
+    dialogo.showModal();
+    carregar().catch(e => { estado.textContent = e.message; });
+  };
+  el('metaFechar').onclick = () => dialogo.close();
+  el('metaParar').onclick = () => controlador?.abort();
+  historico.onchange = desenhar;
+  el('metaEnviar').onclick = () => {
+    const texto = pedido.value.trim();
+    if (!texto || controlador) return;
+    pedido.value = '';
+    enviar({ texto });
+  };
+  pedido.onkeydown = ev => {
+    if (ev.key === 'Enter' && (ev.ctrlKey || ev.metaKey)) el('metaEnviar').click();
+  };
+})();
+
+// Tarefas locais do Gestor continuam mesmo quando a janela é fechada.
+(() => {
+  const el = id => document.getElementById(id);
+  const caixa = el('metaTarefas'), campo = el('metaPedido'), seletor = el('metaAnexo');
+  const status = el('metaResultado'), janela = el('metaJanela');
+  const estados = {
+    fila: 'Na fila', planejando: 'Planejando', executando: 'Executando', validando: 'Conferindo a entrega',
+    concluida: 'Concluída', falha: 'Falhou', cancelada: 'Cancelada', interrompida: 'Interrompida'
+  };
+  const ativo = s => ['fila','planejando','executando','validando'].includes(s);
+  let anexo, repeticao, relogio, assinatura, desenhando;
+  const nodo = (tag, txt) => {
+    const e = document.createElement(tag);
+    if (txt) e.textContent = txt;
+    return e;
+  };
+  async function pedir(rota, opcoes) {
+    const r = await fetch(rota, opcoes);
+    const dados = await r.json().catch(() => ({}));
+    if (!r.ok) throw Error(dados.error || 'O Jays não respondeu à tarefa.');
+    return dados;
+  }
+  function botao(nome, fn) {
+    const b = nodo('button', nome);
+    b.type = 'button';
+    b.onclick = () => Promise.resolve().then(fn).catch(e => { status.textContent = e.message; });
+    return b;
+  }
+  function desenhar(tarefas) {
+    const nova = JSON.stringify(tarefas);
+    if (nova === assinatura) return;
+    assinatura = nova;
+    const abertos = new Set([...caixa.querySelectorAll('details[open]')].map(x => x.dataset.id));
+    caixa.replaceChildren();
+    if (!tarefas.length) return;
+    const grupo = nodo('div');
+    grupo.className = 'meta-agentes';
+    grupo.append(nodo('h3','Tarefas'));
+    caixa.append(grupo);
+    for (const t of tarefas.slice(0,6)) {
+      const a = nodo('article');
+      a.className = 'meta-tarefa';
+      a.dataset.tarefa = t.id;
+      a.append(nodo('h4',t.objetivo));
+      const situacao = nodo('p',estados[t.estado] || t.estado);
+      if (t.estado === 'concluida') situacao.className = 'me-resultado';
+      a.append(situacao);
+      if (t.reutilizada) a.append(nodo('small','Reutilizou uma rotina já conferida.'));
+      if (t.etapas.length || t.estado === 'concluida') {
+        const detalhes = nodo('details');
+        detalhes.dataset.id = t.id;
+        detalhes.open = abertos.has(t.id);
+        const ol = nodo('ol');
+        for (const e of t.etapas) ol.append(nodo('li',e.nome + ' · ' + e.detalhe));
+        detalhes.append(nodo('summary','Ver etapas executadas'),ol);
+        if (t.sha256) detalhes.append(nodo('small','SHA-256 ' + t.sha256));
+        a.append(detalhes);
+      }
+      if (t.erro) a.append(nodo('p',t.erro));
+      if (t.resumo) a.append(nodo('p',t.resumo));
+      if (t.previa && t.previa !== t.resumo) a.append(nodo('pre',t.previa));
+      const botoes = nodo('div');
+      botoes.className = 'meta-botoes';
+      if (t.arquivo) {
+        const l = nodo('a','Baixar ' + t.arquivo);
+        l.href = '/api/gestor/missoes/' + encodeURIComponent(t.id) + '/arquivo';
+        l.download = t.arquivo;
+        botoes.append(l, botao('Repetir com outros dados',() => {
+          repeticao = t;
+          campo.value = t.objetivo;
+          status.textContent = 'Anexe o novo arquivo ou cole os dados depois de uma linha “Dados:”.';
+          campo.focus();
+        }));
+      }
+      if (ativo(t.estado)) botoes.append(botao('Cancelar tarefa', async () => {
+        await pedir('/api/gestor/missoes/' + encodeURIComponent(t.id) + '/cancelar',{ method:'POST' });
+        await atualizar();
+      }));
+      a.append(botoes);
+      caixa.append(a);
+    }
+  }
+
+  async function atualizar() {
+    if (desenhando) return;
+    desenhando = true;
+    clearTimeout(relogio);
+    try {
+      const tarefas = await pedir('/api/gestor/missoes',{ cache:'no-store' });
+      desenhar(tarefas);
+      if (janela.open && tarefas.some(t => ativo(t.estado))) relogio = setTimeout(() => atualizar().catch(() => {}), 1100);
+    } finally {
+      desenhando = false;
+    }
+  }
+  el('metaAbrir').addEventListener('click', () => atualizar().catch(e => { status.textContent = e.message; }));
+  janela.addEventListener('close',() => clearTimeout(relogio));
+  el('metaAnexar').onclick = () => seletor.click();
+  seletor.onchange = () => {
+    anexo = seletor.files[0];
+    el('metaAnexoNome').textContent = anexo ? anexo.name : '';
+  };
+
+  el('metaExecutar').onclick = async () => {
+    const objetivo = campo.value.trim();
+    if (!objetivo) { campo.focus(); return; }
+    const b = el('metaExecutar');
+    b.disabled = true;
+    status.textContent = 'Enviando a tarefa…';
+    try {
+      let anexoLocal;
+      if (anexo) {
+        if (anexo.size > 1024 * 1024) throw Error('Anexe um arquivo de até 1 MB.');
+        const fd = new FormData();
+        fd.append('arquivo', anexo);
+        anexoLocal = (await pedir('/api/upload/gestor',{ method:'POST', body:fd })).nome;
+      }
+      const mesma = repeticao?.objetivo && (objetivo === repeticao.objetivo || objetivo.startsWith(repeticao.objetivo + '\n'));
+      const m = await pedir('/api/gestor/missoes',{
+        method:'POST', headers:{ 'Content-Type':'application/json' },
+        body:JSON.stringify({ objetivo, anexoLocal, ...(mesma && anexoLocal ? { anterior:repeticao.id } : {}) })
+      });
+      campo.value = '';
+      seletor.value = '';
+      anexo = repeticao = undefined;
+      el('metaAnexoNome').textContent = '';
+      status.textContent = 'Tarefa recebida.';
+      await atualizar();
+      caixa.querySelector('[data-tarefa="' + CSS.escape(m.id) + '"]')?.scrollIntoView({ block:'nearest' });
+    } catch (e) {
+      status.textContent = e.message;
+    } finally {
+      b.disabled = false;
+    }
+  };
+})();

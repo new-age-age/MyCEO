@@ -16,6 +16,8 @@
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
 <link rel="stylesheet" href="style.css?v=4" />
 <link rel="stylesheet" href="gestor.css?v=1" />
+<link rel="stylesheet" href="/traders.css?rev=2" />
+<link rel="stylesheet" href="/hq.css?rev=20261213-2" />
 </head>
 <body>
 
@@ -31,6 +33,7 @@
     <button class="tab" data-view="chat">Chat</button>
     <button class="tab" data-view="office">Escritório</button>
     <button class="tab" data-view="painel">Painel</button>
+    <button class="tab" data-view="traders">Traders</button>
   </nav>
   <div class="top-right">
     <img class="me-avatar" src="/avatars/gestor.jpg" alt="" />
@@ -48,6 +51,18 @@
   <div class="side-backdrop" id="sideBackdrop" hidden style="display:none"></div>
 
   <!-- ==================== VIEW: INÍCIO (Gestor por voz) ==================== -->
+<main class="view" id="view-traders" aria-label="Divisão Traders">
+<section class="td-shell">
+<div class="td-top"><div><div class="td-muted">JAYS CO / TRADING DIVISION</div><h1>Divisão Traders</h1><p class="td-muted">Organograma, responsabilidades, ferramentas e evidências de execução.</p></div><button type="button" class="td-refresh" id="tdRefresh">Atualizar</button></div>
+<div class="td-tag blocked" id="tdConnection">Exness MT5: sem conexão validada</div>
+<div class="td-grid td-stats"><div class="td-stat"><span class="td-muted">Funções no painel</span><strong id="tdTotal">—</strong></div><div class="td-stat"><span class="td-muted">Agentes executando</span><strong id="tdRunning">—</strong></div><div class="td-stat"><span class="td-muted">Testes do executor</span><strong id="tdTests">—</strong></div><div class="td-stat"><span class="td-muted">Ordens externas</span><strong id="tdOrders">—</strong></div></div>
+<p class="td-muted" id="tdUpdated" aria-live="polite">Carregando evidências...</p>
+<h2 class="td-h2">Fluxo operacional previsto</h2><div class="td-flow"><span>Dados e análise</span><span>Pesquisa e estratégia</span><span>Validação de risco</span><span>Execução</span><span>Revisão e auditoria</span></div>
+<h2 class="td-h2">Liderança</h2><div class="td-grid" id="tdLead"></div>
+<h2 class="td-h2">Pesquisa e análise</h2><div class="td-grid" id="tdResearch"></div>
+<h2 class="td-h2">Risco, execução e auditoria</h2><div class="td-grid" id="tdExecution"></div>
+<section class="td-panel"><h2 class="td-h2" style="margin-top:0">Evidência dos testes</h2><p class="td-muted">Simulação local. Não equivale a uma ordem em conta demo da Exness.</p><pre id="tdLog">Aguardando registro.</pre></section>
+</section></main>
   <main class="view view-home active" id="view-home">
     <div class="home">
       <div class="home-ind">
@@ -56,7 +71,14 @@
         <button class="ind ind-btn" id="btnNotif" title="Avisos" hidden>🔔<span id="notifCount"></span></button>
       </div>
       <h1 class="home-title">Jay's Co., Ltd.</h1>
-      <p class="home-sub" id="homeSub">Seu Gestor está pronto para conversar.</p>
+<section class="hq-gestor"><img src="/avatars/gestor.jpg" alt="Gestor"><div><span>SEDE ADMINISTRATIVA</span><h2>Gestor</h2><p>Diretor-geral da Jay’s Co.</p><button id="gestorPerfilAbrir" type="button">Perfil do Gestor</button><button id="metaAbrir" type="button">Meta-agente</button></div></section>
+      <section id="hqCompanies" class="hq-section"><div class="hq-heading"><h2>Minhas empresas e divisões</h2><small>Central de operações</small></div><div class="hq-grid"><section class="td-home" aria-label="Divisão Traders">
+<button type="button" id="tdHomeOpen" class="td-home-open">
+<span class="td-home-icon" aria-hidden="true">TD</span>
+<span class="td-home-body"><strong>Divisão Traders</strong><span id="tdHomeSummary">Consultar agentes e atividades</span><span id="tdHomeStatus">Consultando evidências...</span></span>
+<span class="td-home-arrow" aria-hidden="true">›</span>
+</button></section><div id="hqExtra" class="hq-extra"></div><button id="hqAdd" class="hq-add" type="button"><span>+</span>Nova empresa</button></div></section>
+<p class="home-sub" id="homeSub" role="status">Conectando ao PC...</p>
 
       <div class="orb-wrap">
         <button class="orb" id="btnStart" aria-label="Iniciar conversa com o Gestor">
@@ -69,7 +91,7 @@
 
       <div class="live" id="live">
         <div class="live-user" id="liveUser"></div>
-        <div class="live-bot" id="liveBot"></div>
+        <div class="live-bot" id="liveBot" aria-live="polite"></div>
         <div class="live-skills" id="liveSkills"></div>
       </div>
 
@@ -79,6 +101,7 @@
         <input id="homeInput" placeholder="Ou digite para o Gestor..." />
         <button type="submit" aria-label="Enviar">➤</button>
       </form>
+      <section id="hqNews" class="hq-section"><div class="hq-heading"><h2>Radar de inteligência artificial</h2><button id="hqRefresh" type="button">Atualizar</button></div><div class="hq-research"><span class="hq-avatar">IA</span><div><strong>Pesquisador de IA</strong><p id="hqState">Consultando dados...</p></div></div><div id="hqItems"></div><small id="hqUpdated"></small></section>
       <button class="btn-emerg" id="btnEmerg" title="Parar tudo (emergência)">⛔ Parar tudo</button>
       <p class="home-metrics" id="homeMetrics"></p>
     </div>
@@ -181,11 +204,13 @@
     </label>
 
     <label>Motor do agente
-      <select id="fEngine">
+      <select id="fEngine"><option value="local" disabled>IA local · gerenciada pelo Gestor</option>
         <option value="proxy">Chat direto (proxy — rápido)</option>
         <option value="claude-cli">Claude Code (usa skills como /watch, gera arquivos)</option>
       </select>
     </label>
+
+    <section id="promptsAgentes" hidden></section>
 
     <label>Prompt do agente <span class="hint">(define o comportamento)</span>
       <textarea id="fPrompt" rows="8" spellcheck="false" placeholder="Você é o agente X da Jay's Co., Ltd. Sua função é..."></textarea>
@@ -210,8 +235,65 @@
   </div>
 </div>
 
-<script src="app.js?v=5"></script>
+<style>
+#metaJanela{box-sizing:border-box;width:min(580px,96vw);max-height:90dvh;padding:20px;border:1px solid #364962;border-radius:20px;margin:auto;background:#101a2b;color:#f0f6ff;text-align:left;font:15px/1.45 system-ui;overflow:auto}
+#metaConversa:empty{display:none}
+#metaConversa{max-height:30dvh;overflow-y:auto;margin:4px 0 16px;padding:4px}
+#metaConversa p{margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere;padding:9px 11px;border-radius:12px;background:#18263c}
+#metaConversa p.pedido{margin-left:14%;background:#2c5491}
+#metaTarefas:empty{display:none}
+#metaTarefas .meta-tarefa{margin:10px 0;padding:14px}
+#metaTarefas .meta-tarefa pre{max-height:155px;overflow:auto;padding:8px 9px;background:#0e192b;border-radius:8px;font:13px/1.45 ui-monospace,monospace}
+#metaTarefas h4{font-size:15px;margin:0 0 8px}
+#metaTarefas ol{margin:6px 0;padding-left:22px;font-size:14px}
+#metaTarefas .me-resultado{color:#9cf2d8}
+#metaJanela #metaExecutar{background:#9beeda;border-color:#9beeda;color:#102637;font-weight:700}
+#metaJanela #metaEnviar{background:#223857;color:#ecf5ff}
+#metaAnexoNome{font-size:13px;color:#b3c7e2;overflow-wrap:anywhere}
+#metaTarefas a{color:#a7ccff;font-weight:600;padding:8px 2px}
+#metaJanela .meta-agentes{border-top:1px solid #394a60;padding-top:13px;margin-top:13px}
+#metaJanela .meta-agentes h3{font-size:16px}
+#metaJanela .meta-agentes label{font-size:13px;color:#b3c7e2}
+#metaJanela .meta-botoes{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+#metaJanela .meta-correcao{margin-top:10px;background:#111e2f;padding:10px;border-radius:10px}
+#metaJanela::backdrop{background:#030817bb}
+#metaJanela h2,#metaJanela h3{margin:0 0 8px;display:flex;align-items:center;justify-content:space-between;gap:12px}
+#metaJanela h2{font-size:21px}#metaJanela h3{font-size:18px}
+#metaJanela textarea{display:block;box-sizing:border-box;width:100%;font:16px/1.4 system-ui;padding:12px;border:1px solid #52617d;border-radius:10px;color:#f5f7fa;background:#0b1120;margin:10px 0}
+#metaJanela button,#metaAbrir{border:1px solid #5476a6;border-radius:9px;padding:8px 12px;color:#ecf5ff;background:#223857;font-size:14px;cursor:pointer}
+#metaAbrir{margin-top:6px;font-size:13px}#metaJanela button:disabled{opacity:.5}
+#metaJanela article{padding:16px;background:#18263c;border:1px solid #384961;border-radius:14px;margin:12px 0;overflow-wrap:anywhere}
+#metaJanela .resumo,#metaJanela small{color:#b3c7e2;font-size:13px}#metaJanela p{margin:8px 0 13px}
+#metaJanela table{width:100%;margin:9px 0 12px;table-layout:fixed;text-align:left;font-size:14px;border-collapse:collapse}
+#metaJanela td,#metaJanela th{padding:7px 3px;border-bottom:1px solid #394a60;vertical-align:top}#metaJanela th{font-weight:500;font-size:12px;color:#c1cfdf}
+#metaJanela .ativa{color:#81efd0}#metaJanela .falha{color:#ffab96}
+#metaJanela summary{cursor:pointer;color:#a7ccff;margin-bottom:10px}#metaJanela pre,#metaResultado{white-space:pre-wrap;overflow-wrap:anywhere}#metaResultado{margin:10px 0}
+</style>
+<dialog id="metaJanela" aria-labelledby="metaTitulo">
+<h2 id="metaTitulo">Gestor · Meta-agente <button id="metaFechar" type="button">Fechar</button></h2>
+<div id="metaConversa" aria-live="polite"></div>
+<label for="metaPedido">Fale com o Gestor</label>
+<textarea rows="3" id="metaPedido" maxlength="4000" placeholder="Que tarefa você quer resolver?"></textarea>
+<div class="meta-botoes">
+  <button id="metaEnviar" type="button">Conversar</button>
+  <button id="metaExecutar" type="button">Executar tarefa</button>
+  <button id="metaAnexar" type="button">Anexar arquivo</button>
+</div>
+<input id="metaAnexo" type="file" accept=".csv,.tsv,.txt,.json,.md" hidden>
+<div id="metaAnexoNome"></div>
+<button id="metaParar" type="button" hidden>Parar</button>
+<div id="metaResultado" role="status"></div>
+<section id="metaTarefas" aria-label="Tarefas do Gestor"></section>
+<div class="meta-agentes">
+  <h3>Agentes e equipes</h3>
+  <label><input type="checkbox" id="metaHistorico"> Mostrar versões anteriores</label>
+</div>
+<section id="metaLista" aria-label="Agentes e equipes"></section>
+</dialog>
+<script src="app.js?v=6"></script>
 <script src="voice.js?v=5"></script>
 <script src="painel.js?v=2"></script>
+<script src="/traders.js?rev=2"></script>
+<script src="/hq.js?rev=20261213-2"></script>
 </body>
 </html>

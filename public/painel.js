@@ -20,37 +20,47 @@
   let online = false;
   async function status() {
     try {
-      const s = await api("/status");
+      const s = await api("/status", { signal: AbortSignal.timeout(6500) });
+      if (!online && !window.JaysVoz?.ativo?.()) {
+        $("homeSub").textContent = "PC conectado. Toque em START para conversar.";
+      }
       online = true;
       $("indPc").className = "ind ok"; $("indPc").title = `RAM livre ${s.pc.ramLivreMB} MB · Gestor ${s.pc.ramGestorMB} MB`;
       $("indGestor").className = "ind " + (s.emergencia ? "bad" : s.tarefas ? "busy" : "ok");
       $("indGestor").querySelector("b").textContent = s.emergencia ? "Gestor em emergência" : s.tarefas ? `Gestor · ${s.tarefas} tarefa(s)` : "Gestor disponível";
       $("btnEmerg").classList.toggle("active", s.emergencia);
       $("btnEmerg").textContent = s.emergencia ? "✅ Liberar (sair da emergência)" : "⛔ Parar tudo";
-      if (s.autorizacoes) refreshApprovals();
+      if (s.autorizacoes || $("approvals")?.childElementCount) refreshApprovals();
     } catch {
       online = false;
+      if (!window.JaysVoz?.ativo?.()) {
+        $("homeSub").textContent = "Sem conex\u00e3o com o PC. Ligue o Tailscale e reabra o Jays.";
+      }
       $("indPc").className = "ind bad"; $("indGestor").className = "ind bad";
       $("indGestor").querySelector("b").textContent = "Gestor indisponível";
     }
   }
   status(); setInterval(status, 15000);
-  // pré-carrega a voz no PC enquanto a tela inicial está aberta (START fica instantâneo)
-  setTimeout(() => api("/voz/aquecer", { method: "POST" }).catch(() => {}), 1500);
-
+  window.addEventListener("online", status);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) status();
+  });
   // ---------- Autorizações na tela inicial ----------
   async function refreshApprovals() {
     let lista = [];
     try { lista = await api("/autorizacoes"); } catch { return; }
-    $("approvals").innerHTML = lista.map(a => `<div class="ap-card"><div class="ap-t">Autorização necessária · ${esc(a.categoria)}</div>
-      <div class="ap-r">${esc(a.resumo)}</div><div class="ap-b"><button class="ap-yes" data-ap="${a.id}" data-op="aprovar">Autorizar</button><button class="ap-no" data-ap="${a.id}" data-op="negar">Negar</button></div></div>`).join("");
+    $("approvals").innerHTML = lista.map(a => `<div class="ap-card"><div class="ap-t">Autorização necessária · ${esc(a.categoria)} · ${esc(a.id)}</div>
+      <div class="ap-r">${esc(a.resumo)}</div><details><summary>Conferir a ação</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere">${esc(a.args)}</pre></details><div class="ap-b"><button class="ap-yes" data-ap="${esc(a.id)}" data-op="aprovar">Autorizar</button><button class="ap-no" data-ap="${esc(a.id)}" data-op="negar">Negar</button></div></div>`).join("");
     if (painelAtual === "autorizacoes") render();
   }
   document.addEventListener("click", async e => {
     const b = e.target.closest("[data-ap]");
     if (!b) return;
     b.disabled = true;
-    try { await api(`/autorizacoes/${b.dataset.ap}/${b.dataset.op}`, { method: "POST" }); } catch (err) { alert(err.message); }
+    try {
+      const r=await api(`/autorizacoes/${encodeURIComponent(b.dataset.ap)}/${b.dataset.op}`,{method:"POST"});
+      if(!r.ok)alert(r.resultado||"Execução não confirmada.");
+    } catch(err){alert(err.message)} finally {b.disabled=false}
     refreshApprovals(); status();
   });
   window.JaysPainel = { refreshApprovals };
@@ -58,6 +68,7 @@
   $("btnEmerg").onclick = async () => {
     const ativa = !$("btnEmerg").classList.contains("active");
     if (ativa && !confirm("Parar tudo? Cancela as tarefas em andamento, pausa automações e bloqueia as ferramentas do Gestor.")) return;
+    if(!ativa && !confirm("Liberar ferramentas e automações? Confira antes as tarefas interrompidas."))return;
     await api("/emergencia", { method: "POST", body: { ativa } }).catch(err => alert(err.message));
     status();
   };
@@ -118,6 +129,21 @@
       bloco.push(`<h4>Agora</h4><p class="hint">Estado atual dos agentes e serviços do Gestor, com os últimos eventos operacionais.</p>`);
       bloco.push(`<div class="row"><div class="t">Agentes</div><div class="m">${(agora.agentes || []).map(a =>
         `<span class="tag ${a.tarefasAtivas ? "run" : ""}">${esc(a.agente)}</span>${a.tarefasAtivas ? ` ${a.tarefasAtivas} ativa(s)` : " livre"}${a.limiteRecente ? ` · <span class="tag warn">no limite</span>` : ""}${a.ultimoFim ? ` · último fim ${quando(a.ultimoFim)}` : ""}`).join("<br>") || "—"}</div></div>`);
+      try{
+        const {empresas,revisoes}=await api('/direcao/empresas');
+        bloco.push('<h4>Empresas</h4>');
+        if(revisoes)bloco.push('<p class="hint">Lotes de memória para revisão · '+Number(revisoes)+'</p>');
+        if(!empresas.length)bloco.push('<p class="hint">Comece pelo chat. Diga “Crie uma empresa LojaJP para conferir produtos”.</p>');
+        for(const e of empresas){
+          const itens=e.agentes.map(a=>
+            '<div class="m"><strong>'+esc(a.nome)+'</strong> · v'+Number(a.versao)+' · '+esc(a.escopo)+
+            (a.suspenso?' · suspenso':'')+'<br>'+Number(a.provas)+' testes de referência · '+Number(a.usos)+' usos · '+
+            Number(a.conferidas)+' com resultado de referência · '+Number(a.revisar)+' para revisar'+
+            (a.ultima?'<br>Último uso '+quando(a.ultima):'')+'</div>').join('');
+          bloco.push('<div class="row"><div class="t">'+esc(e.nome)+'</div><div class="m">'+esc(e.objetivo)+
+            '<br>Reserva local ¥'+Number(e.usado)+' de ¥'+Number(e.teto)+'</div>'+itens+'</div>');
+        }
+      }catch{bloco.push('<p class="hint">Resumo de empresas indisponível.</p>')}
       const SV = Object.entries(agora.servicos || {});
       bloco.push(`<div class="row"><div class="t">Serviços</div><div class="m">${SV.map(([n, s]) =>
         `<span class="tag ${s.ok === true ? "ok" : s.ok === false ? "bad" : "warn"}">${esc(n)}</span> ${esc(s.detalhe || "")}`).join("<br>") || "—"}</div></div>`);
@@ -158,7 +184,7 @@
     },
     async automacoes() {
       const as = await api("/automacoes");
-      return `<h4>Automações</h4><p class="hint">Peça por voz (ex.: "todo dia às 8h verifique meus projetos e me avise do que estiver atrasado") ou crie aqui.</p>
+      return `<h4>Automações</h4><p class="hint">Use o horário do Japão. Experimente “Todo dia às 8h, me lembre de revisar as vendas”.</p>
       <form class="pform" data-form="automacao"><input name="nome" placeholder="Nome" required /><input name="objetivo" placeholder="Objetivo / o que o Gestor deve fazer" required />
       <select name="tipo"><option value="diario">Todo dia</option><option value="intervalo">A cada N minutos</option></select><input name="hora" placeholder="Hora (08:30) ou minutos (60)" required /><button class="pbtn primary">Criar automação</button></form>
       ${as.map(a => `<div class="row"><div class="t"><span class="tag ${a.ativa ? "ok" : ""}">${a.ativa ? "ativa" : "pausada"}</span>${esc(a.nome)}</div><div class="m">${esc(a.agenda_texto)} · próxima ${quando(a.proxima)} · última ${quando(a.ultima)} ${esc(a.ultimo_status)}</div><div class="m">${esc(a.objetivo)}</div>
@@ -166,8 +192,8 @@
     },
     async autorizacoes() {
       const ps = await api("/autorizacoes"), todas = await api("/autorizacoes?todas=1");
-      return `<h4>Autorizações pendentes</h4>${ps.map(a => `<div class="ap-card"><div class="ap-t">${esc(a.categoria)} · ${quando(a.criado)}</div><div class="ap-r">${esc(a.resumo)}</div><div class="pre">${esc(a.args)}</div><div class="ap-b" style="margin-top:8px"><button class="ap-yes" data-ap="${a.id}" data-op="aprovar">Autorizar</button><button class="ap-no" data-ap="${a.id}" data-op="negar">Negar</button></div></div>`).join("") || '<p class="hint">Nada pendente.</p>'}
-      <h4 style="margin-top:16px">Histórico</h4>${todas.filter(a => a.estado !== "pendente").slice(0, 30).map(a => `<div class="row"><div class="t"><span class="tag ${a.estado === "negada" ? "bad" : "ok"}">${esc(a.estado)}</span>${esc(a.resumo)}</div><div class="m">${quando(a.decidido)} por ${esc(a.decidido_por)}</div></div>`).join("")}`;
+      return `<h4>Autorizações pendentes</h4>${ps.map(a => `<div class="ap-card"><div class="ap-t">${esc(a.categoria)} · ${esc(a.id)} · ${quando(a.criado)}</div><div class="ap-r">${esc(a.resumo)}</div><div class="pre">${esc(a.args)}</div><div class="ap-b" style="margin-top:8px"><button class="ap-yes" data-ap="${esc(a.id)}" data-op="aprovar">Autorizar</button><button class="ap-no" data-ap="${esc(a.id)}" data-op="negar">Negar</button></div></div>`).join("") || '<p class="hint">Nada pendente.</p>'}
+      <h4 style="margin-top:16px">Histórico</h4>${todas.filter(a => a.estado !== "pendente").slice(0, 30).map(a => `<div class="row"><div class="t"><span class="tag ${a.estado==='executada'?'ok':a.estado==='aprovada'?'warn':'bad'}">${esc(a.estado)}</span>${esc(a.resumo)}</div><div class="m">${quando(a.decidido)} por ${esc(a.decidido_por)}</div></div>`).join("")}`;
     },
     async permissoes() {
       const ps = await api("/permissoes");

@@ -1,6 +1,6 @@
 // Service worker do Jay's Co.: notificações push e cache só da interface (nunca da API)
 const CACHE = "jays-ui-v6";
-const UI = ["/", "/index.html", "/style.css?v=4", "/gestor.css?v=1", "/app.js?v=5", "/voice.js?v=5", "/painel.js?v=2", "/mic-worklet.js?v=1", "/icons/icon-192.png"];
+const UI = ["/", "/index.html", "/style.css?v=4", "/gestor.css?v=1", "/app.js?v=6", "/voice.js?v=5", "/painel.js?v=2", "/mic-worklet.js?v=1", "/icons/icon-192.png"];
 self.addEventListener("install", e => { self.skipWaiting(); e.waitUntil(caches.open(CACHE).then(c => c.addAll(UI).catch(() => {}))); });
 self.addEventListener("activate", e => e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", e => {

@@ -1,3 +1,6 @@
+import { arquivoPromptMeta, lerPromptMeta } from './gestor/meta-rotas.js';
+import { lerAnexoLocal } from './gestor/meta-anexo.js';
+import { catalogo, perfilPublico, atender } from './gestor/fabrica.js';
 import painelFerramentas from "./painel-ferramentas.js";
 // ============================================================
 // Jay's Co., Ltd. — servidor local
@@ -12,6 +15,7 @@ import painelFerramentas from "./painel-ferramentas.js";
 // ============================================================
 
 import express from "express";
+import { createHash } from "node:crypto";
 import multer from "multer";
 import fs from "fs";
 import path from "path";
@@ -48,7 +52,19 @@ const auth = createAuth({ senha: SENHA, legacyToken: TOKEN });
 const INICIO = Date.now();
 let VERSAO = "";
 try { VERSAO = execSync("git rev-parse --short HEAD", { cwd: __dirname, windowsHide: true }).toString().trim(); } catch {}
-app.get("/healthz", (req, res) => res.json({ ok: true, versao: VERSAO, uptimeS: Math.round((Date.now() - INICIO) / 1000) }));
+const buildHash = createHash("sha256");
+function hashBuildDir(relative) {
+  for(const entry of fs.readdirSync(path.join(__dirname,relative),{withFileTypes:true}).sort((a,b)=>a.name.localeCompare(b.name,"en"))) {
+    if(entry.name==="node_modules"||entry.name.startsWith("."))continue;
+    const rel=relative+"/"+entry.name;
+    if(entry.isDirectory())hashBuildDir(rel);
+    else if(/\.(?:js|mjs|json|html|css)$/i.test(entry.name)) {buildHash.update(rel+"\0");buildHash.update(fs.readFileSync(path.join(__dirname,rel)));buildHash.update("\0");}
+  }
+}
+for(const rel of ["server.js","painel-ferramentas.js","package.json"]) {buildHash.update(rel+"\0");buildHash.update(fs.readFileSync(path.join(__dirname,rel)));buildHash.update("\0");}
+hashBuildDir("gestor");hashBuildDir("public");
+const BUILD=buildHash.digest("hex");
+app.get("/healthz", (req, res) => res.json({ok:true,versao:VERSAO,build:BUILD,uptimeS:Math.round((Date.now()-INICIO)/1000)}));
 
 app.post("/api/login", auth.loginRoute);
 app.post("/api/logout", auth.logout);
@@ -57,19 +73,44 @@ app.use(auth.middleware);
 // Painel de ferramentas (antes ficava ANTES da senha = aberto sem login; agora protegido)
 painelFerramentas(app);
 
+app.get("/api/gestor/prompt-meta", (req, res) => {
+  if (!SENHA) return res.sendStatus(403);
+  res.set("Cache-Control", "no-store").json({ prompt: lerPromptMeta() });
+});
+
+app.put("/api/gestor/prompt-meta", (req, res) => {
+  if (!SENHA) return res.sendStatus(403);
+  const { prompt, anterior } = req.body || {};
+  if (typeof prompt !== "string" || !prompt.trim() || prompt.length > 32000) {
+    return res.status(400).json({ error: "Informe um prompt de 1 a 32.000 caracteres." });
+  }
+  if (anterior !== lerPromptMeta()) {
+    return res.status(409).json({ error: "O prompt mudou. Reabra o perfil antes de salvar." });
+  }
+  const temporario = new URL("./meta-prompt.tmp", arquivoPromptMeta);
+  fs.writeFileSync(temporario, prompt, "utf8");
+  fs.renameSync(temporario, arquivoPromptMeta);
+  res.json({ prompt });
+});
+
 // ATUALIZAÇÃO AUTOMÁTICA NO CELULAR: a interface sai sempre com a versão do git (commit) nos endereços
 // dos arquivos (?v=<versão>) e no nome do cache do service worker. Cada publicação nova muda a versão,
 // então iPhone/Android baixam a interface nova pelo MESMO endereço, sem reinstalar e sem perder login/dados.
-const versionar = txt => txt.replace(/\?v=[\w.-]+/g, "?v=" + (VERSAO || "dev"));
+const uiHash = createHash("sha256");
+for (const file of ["index.html", "voice.js", "mic-worklet.js", "app.js", "painel.js", "sw.js"]) {
+  uiHash.update(fs.readFileSync(path.join(__dirname, "public", file)));
+}
+const uiVersion = (VERSAO || "dev") + "-" + BUILD.slice(0,8) + "-" + uiHash.digest("hex").slice(0, 8);
+const versionar = txt => txt.replace(/\?v=[\w.-]+/g, "?v=" + uiVersion);
 app.get(["/", "/index.html"], (req, res) => {
   res.set("Cache-Control", "no-cache");
   res.type("html").send(versionar(fs.readFileSync(path.join(__dirname, "public", "index.html"), "utf8")));
 });
 app.get("/sw.js", (req, res) => {
   res.set("Cache-Control", "no-cache");
-  res.type("application/javascript").send(versionar(fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8")).replace(/const CACHE = "[^"]*";/, `const CACHE = "jays-ui-${VERSAO || "dev"}";`));
+  res.type("application/javascript").send(versionar(fs.readFileSync(path.join(__dirname, "public", "sw.js"), "utf8")).replace(/const CACHE = "[^"]*";/, `const CACHE = "jays-ui-${uiVersion}";`));
 });
-app.get("/versao", (req, res) => res.json({ versao: VERSAO }));
+app.get("/versao", (req, res) => res.set("Cache-Control", "no-store").json({ versao: uiVersion }));
 
 app.use(express.static(path.join(__dirname, "public"), { setHeaders: (res, p) => { if (p.endsWith(".mobileconfig")) res.setHeader("Content-Type", "application/x-apple-aspen-config"); } }));
 
@@ -103,7 +144,7 @@ const uploadFile = multer({
 });
 
 // ---------- API: Agentes ----------
-app.get("/api/agents", (req, res) => res.json(loadAgents()));
+app.get("/api/agents", (req, res) => res.json([...loadAgents(),...catalogo().map(perfilPublico)]));
 
 // Criar agente (com foto opcional)
 app.post("/api/agents", uploadAvatar.single("foto"), (req, res) => {
@@ -174,7 +215,11 @@ app.delete("/api/agents/:id", (req, res) => {
 });
 
 // ---------- API: Upload de arquivo pro agente (paperclip) ----------
-app.post("/api/upload/:id", uploadFile.single("arquivo"), (req, res) => {
+app.post("/api/upload/:id", (req, res, next) => {
+  const id = req.params.id;
+  if (!idAgenteSeguro(id) || !workspaceSeguro(path.join(WORKSPACE,id))) return res.status(400).json({error:"Caminho invalido"});
+  next();
+}, uploadFile.single("arquivo"), (req, res) => {
   if (!req.file) return res.status(400).json({ error: "Nenhum arquivo enviado" });
   res.json({
     nome: req.file.filename,
@@ -184,11 +229,22 @@ app.post("/api/upload/:id", uploadFile.single("arquivo"), (req, res) => {
 });
 
 // ---------- API: Histórico de arquivos ----------
+function pathDentro(base, target) {
+  const rel = path.relative(base, target);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+function workspaceSeguro(target) {
+  if (!pathDentro(path.resolve(WORKSPACE), path.resolve(target))) return false;
+  if (!fs.existsSync(target)) return true;
+  try { return pathDentro(fs.realpathSync(WORKSPACE), fs.realpathSync(target)); } catch { return false; }
+}
+function idAgenteSeguro(id) { return typeof id === 'string' && /^[a-z0-9_-]+$/i.test(id); }
 function listFiles(dir, agentId) {
-  if (!fs.existsSync(dir)) return [];
+  if (!workspaceSeguro(dir) || !fs.existsSync(dir)) return [];
   const out = [];
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
+    if (entry.isSymbolicLink() || !workspaceSeguro(full)) continue;
     if (entry.isDirectory()) out.push(...listFiles(full, agentId));
     else {
       const st = fs.statSync(full);
@@ -206,10 +262,12 @@ function listFiles(dir, agentId) {
 
 app.get("/api/files/:id", (req, res) => {
   const id = req.params.id;
+  if (!idAgenteSeguro(id)) return res.status(400).json({error: "Identificador invalido"});
+  if (id !== "gestor" && !workspaceSeguro(path.join(WORKSPACE,id))) return res.status(400).json({error:"Caminho invalido"});
   let files = [];
   if (id === "gestor") {
     // Gestor vê os arquivos de toda a equipe
-    for (const a of loadAgents()) files.push(...listFiles(path.join(WORKSPACE, a.id), a.id));
+    for (const a of [...loadAgents(),...catalogo()]) if (idAgenteSeguro(a.id)) files.push(...listFiles(path.join(WORKSPACE, a.id), a.id));
   } else {
     files = listFiles(path.join(WORKSPACE, id), id);
   }
@@ -219,11 +277,12 @@ app.get("/api/files/:id", (req, res) => {
 
 // Download seguro (só dentro do workspace — bloqueia path traversal)
 app.get("/api/download", (req, res) => {
-  const rel = req.query.f || "";
+  const rel = req.query.f;
+  if (typeof rel !== "string" || !rel) return res.status(400).send("Caminho invalido");
   const full = path.resolve(WORKSPACE, rel);
-  if (!full.startsWith(path.resolve(WORKSPACE))) return res.status(400).send("Caminho inválido");
-  if (!fs.existsSync(full)) return res.status(404).send("Arquivo não encontrado");
-  res.download(full);
+  if (!workspaceSeguro(full)) return res.status(400).send("Caminho invalido");
+  if (!fs.existsSync(full) || !fs.statSync(full).isFile()) return res.status(404).send("Arquivo nao encontrado");
+  res.download(fs.realpathSync(full));
 });
 
 // ---------- API: Status (Escritório em tempo real) ----------
@@ -232,52 +291,27 @@ app.get("/api/status", (req, res) => res.json(status));
 // ---------- API: Chat via proxy (Gestor e agentes normais) ----------
 app.post("/api/chat", async (req, res) => {
   const { agentId, messages } = req.body || {};
-  const agent = loadAgents().find(a => a.id === agentId);
-  if (!agent) return res.status(400).json({ error: "agentId inválido" });
-
-  const lastMsg = messages[messages.length - 1]?.content || "";
-  setStatus(agent.id, "working", lastMsg.slice(0, 70));
-
-  try {
-    const upstream = await fetch(`${CONFIG.baseUrl}/v1/messages`, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-api-key": CONFIG.apiKey,
-        "authorization": `Bearer ${CONFIG.apiKey}`,
-        "anthropic-version": "2023-06-01"
-      },
-      body: JSON.stringify({
-        model: CONFIG.model,
-        max_tokens: CONFIG.maxTokens,
-        system: agent.systemPrompt,
-        messages,
-        stream: true
-      })
-    });
-
-    if (!upstream.ok || !upstream.body) {
-      const errText = await upstream.text().catch(() => "");
-      setStatus(agent.id, "idle");
-      return res.status(502).json({ error: `Proxy respondeu ${upstream.status}`, detail: errText.slice(0, 400) });
+  const perfil=catalogo().find(a=>a.id===agentId);
+  if(perfil){
+    if(!Array.isArray(messages)||messages.at(-1)?.role!=='user')return res.status(400).json({error:'Envie uma mensagem.'});
+    const ctl=new AbortController();
+    res.on('close',()=>{if(!res.writableEnded)ctl.abort()});
+    res.setHeader('Content-Type','text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control','no-store');
+    setStatus(agentId,'working','Analisando texto');
+    const enviar=text=>res.write('data: '+JSON.stringify({delta:{text}})+'\n\n');
+    try {
+      const anexo = req.body?.anexoLocal ? await lerAnexoLocal(perfil.id, req.body.anexoLocal) : undefined;
+      await atender(perfil, messages.slice(-24), ctl.signal, enviar, { anexo });
     }
-
-    res.setHeader("Content-Type", "text/event-stream");
-    res.setHeader("Cache-Control", "no-cache");
-    const reader = upstream.body.getReader();
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      res.write(value);
-    }
-    res.end();
-  } catch (err) {
-    if (!res.headersSent) {
-      res.status(502).json({ error: "Proxy fora do ar. Roda o iniciar-claude.bat e tenta de novo." });
-    } else res.end();
-  } finally {
-    setStatus(agent.id, "idle");
+    catch(e){if(!ctl.signal.aborted)enviar('⚠ '+e.message)}
+    finally{setStatus(agentId,'idle');res.end()}
+    return;
   }
+  const agent = loadAgents().find(a => a.id === agentId);
+  if (!agent) return res.status(400).json({ error: "agentId invalido" });
+  return res.status(503).json({ error: "Agente legado sem executor local habilitado. Use o Meta-agente para criar ou selecionar um especialista local." });
+
 });
 
 // ---------- API: Tarefa via Claude Code CLI (Analista de Vídeo) ----------
@@ -285,82 +319,9 @@ app.post("/api/chat", async (req, res) => {
 // prompt entra por stdin (evita problema de aspas no Windows),
 // cwd = pasta do agente (arquivos gerados caem no histórico dele).
 app.post("/api/task", (req, res) => {
-  const { agentId, message, filePath } = req.body || {};
-  const agent = loadAgents().find(a => a.id === agentId);
-  if (!agent) return res.status(400).json({ error: "agentId inválido" });
-
-  const cwd = agentDir(agent.id);
-  setStatus(agent.id, "working", (message || "").slice(0, 70));
-
-  // Prompt: instruções do agente + tarefa + arquivo anexado (se houver)
-  let prompt = `[INSTRUÇÕES DO AGENTE]\n${agent.systemPrompt}\n\n[TAREFA]\n${message || ""}`;
-  if (filePath) prompt += `\n\n[ARQUIVO ENVIADO PELO USUÁRIO]\n${filePath}`;
-
-  res.setHeader("Content-Type", "text/plain; charset=utf-8");
-  res.setHeader("Cache-Control", "no-cache");
-
-  let proc;
-  try {
-    proc = spawn(CONFIG.claudeCommand, [
-      "-p",
-      "--output-format", "text",
-      "--dangerously-skip-permissions" // necessário no modo não-interativo pra skill watch rodar ferramentas
-    ], {
-      cwd,
-      shell: true, // no Windows o `claude` é um .cmd
-      env: {
-        ...process.env,
-        ANTHROPIC_BASE_URL: CONFIG.baseUrl,
-        ANTHROPIC_AUTH_TOKEN: CONFIG.apiKey,
-        ANTHROPIC_API_KEY: CONFIG.apiKey
-      }
-    });
-  } catch (err) {
-    setStatus(agent.id, "idle");
-    return res.end("⚠ Não consegui iniciar o Claude Code: " + err.message);
-  }
-
-  const timeout = setTimeout(() => {
-    proc.kill();
-    res.write("\n\n⚠ Tempo limite atingido (" + CONFIG.taskTimeoutMinutes + " min). Tarefa cancelada.");
-  }, CONFIG.taskTimeoutMinutes * 60 * 1000);
-
-  proc.stdin.on("error", () => {}); // evita crash se o processo morrer antes do stdin
-  proc.stdin.write(prompt);
-  proc.stdin.end();
-
-  proc.stdout.on("data", chunk => res.write(chunk));
-  proc.stderr.on("data", chunk => {
-    const t = chunk.toString();
-    // erros reais vão pro chat; ruído de progresso é ignorado
-    if (/error|not found|não|failed/i.test(t)) res.write("\n[erro] " + t);
-  });
-
-  proc.on("error", err => {
-    clearTimeout(timeout);
-    setStatus(agent.id, "idle");
-    if (err.code === "ENOENT") {
-      res.end("⚠ Comando '" + CONFIG.claudeCommand + "' não encontrado. O Claude Code está instalado nesse PC?");
-    } else {
-      res.end("⚠ Erro ao rodar o Claude Code: " + err.message);
-    }
-  });
-
-  proc.on("close", code => {
-    clearTimeout(timeout);
-    setStatus(agent.id, "idle");
-    if (code !== 0 && code !== null) res.write("\n\n[processo terminou com código " + code + "]");
-    res.end();
-  });
-
-  // se o navegador fechar/cancelar no meio, mata o processo
-  // (res "close" + writableEnded=false = cliente desconectou de verdade)
-  res.on("close", () => {
-    if (!res.writableEnded) {
-      try { proc.kill(); } catch {}
-      setStatus(agent.id, "idle");
-    }
-  });
+  const agent = loadAgents().find(a => a.id === req.body?.agentId);
+  if (!agent) return res.status(400).json({error:"agentId invalido"});
+  return res.status(503).json({error:"Executor CLI legado desativado. Envie a tarefa pelo Gestor local."});
 });
 
 // ---------- Start ----------
