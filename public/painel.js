@@ -82,6 +82,8 @@
       if (m.type === "approval") refreshApprovals();
       if (m.type === "notification") { notifNovas++; $("btnNotif").hidden = false; $("notifCount").textContent = notifNovas; }
       if (["task", "task_done", "automation", "emergencia"].includes(m.type)) { if (painelAtual && document.getElementById("view-painel").classList.contains("active")) agendarRender(); if (m.type !== "task") status(); }
+      // o relatório de uma tarefa entra no chat aberto, sem apagar uma resposta em andamento
+      if (m.type === "task_done" && !$("sendBtn").disabled) loadGestorHistory().then(() => { if (activeId === "gestor" && !$("sendBtn").disabled) renderMessages(); });
     };
   }
   eventos();

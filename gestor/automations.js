@@ -8,6 +8,7 @@
 import { db, now, uid, audit } from "./db.js";
 import { bus, emergencyActive, decide } from "./permissions.js";
 import { createTask } from "./tasks.js";
+import { pastaDoPedido } from "./rotas.js";
 import { runPS } from "./pc.js";
 import {commandRisk} from "./security.js";
 import { notify } from "./notify.js";
@@ -50,6 +51,8 @@ export function nextRun(agenda,from=Date.now()){
 
 // O modelo local não dispõe de chamadas gerais. Interpretar somente
 // lembretes e consultas locais com ação e horário explícitos.
+const PESQUISA=/\b(?:revis(?:e|ar|ao)|analis(?:e|ar)|pesquis(?:e|ar|a)|investig(?:ue|ar)|relatorio)\b/;
+const RELATORIO='\n\nEntregue: (1) o que está parado e há quantos dias; (2) a próxima ação de cada item; (3) o que está improdutivo e como melhorar; (4) até 3 oportunidades, com fonte.';
 export function agendaLocal(texto,agora=Date.now()){
   const t=String(texto).trim().replace(/\s+/g,' ');
   const n=t.toLowerCase().normalize('NFD').replace(/\p{M}/gu,'');
@@ -58,7 +61,7 @@ export function agendaLocal(texto,agora=Date.now()){
   const hora=rel?null:n.match(/\bas? (\d{1,2})(?:h([0-5]\d)?|:([0-5]\d))?(?![a-z0-9:])/);
   const dias=['domingo','segunda','terca','quarta','quinta','sexta','sabado'];
   const dia=n.match(/\b(domingo|segunda|terca|quarta|quinta|sexta|sabado)(?:-feira)?\b/);
-  const diaria=/\b(?:todo dia|cada dia|diariamente)\b/.test(n);
+  const diaria=/\b(?:todo dia|cada dia|diariamente|diari[ao])\b/.test(n);
   const amanha=/\bamanha\b/.test(n);
   if(/\b(?:ontem|mensal|mes|ano|exceto|menos|fim de semana|feriado|dias uteis)\b/.test(n))return ajuda;
   if((n.match(/\b(?:domingo|segunda|terca|quarta|quinta|sexta|sabado)\b/g)||[]).length>1)return ajuda;
@@ -85,6 +88,10 @@ export function agendaLocal(texto,agora=Date.now()){
   if(!agenda||!nextRun(agenda,agora))return ajuda;
   const lembrete=/\b(?:me lembre|lembre-me|me avise|avise-me|lembrete)\b/.test(n);
   const consulta=n.match(/\b(?:liste|mostre|listar) (?:as |os )?(tarefas|projetos|automacoes)\b/);
+  if(!lembrete&&!consulta&&PESQUISA.test(n)){
+    const pasta=pastaDoPedido(t);
+    return ['automacao_criar',{nome:t.slice(0,100),objetivo:t+RELATORIO,agenda,acao:{tipo:'tarefa',executor:'claude',leitura:true,...(pasta?{diretorio:pasta}:{})}}];
+  }
   if(!lembrete&&!consulta)return ajuda;
   if(lembrete&&!/(?:me lembre|lembre-me|me avise|avise-me|lembrete)\b.{4,}/.test(n))return ajuda;
   const acao=lembrete?{tipo:'lembrete',mensagem:t}:{tipo:'gestor',prompt:'Liste '+consulta[1],relatorio:true};
@@ -242,7 +249,7 @@ export async function runAutomation(a, motivo = "agenda") {
       } else if (ac.tipo === "tarefa") {
         if(ac.executor==='powershell')verificarComando(ac.objetivo||a.objetivo);
         else if(decide('executores')!=='auto')throw Error('Executor não autorizado.');
-        const t = createTask({ executor: ac.executor || "claude", titulo: a.nome, objetivo: ac.objetivo || a.objetivo, diretorio: ac.diretorio || "", verificacao: ac.verificacao || "", criterio: ac.criterio || "", origem: "automacao:" + a.id });
+        const t = createTask({ executor: ac.executor || "claude", titulo: a.nome, objetivo: ac.objetivo || a.objetivo, diretorio: ac.diretorio || "", verificacao: ac.verificacao || "", criterio: ac.criterio || "", leitura: ac.leitura === true, origem: "automacao:" + a.id });
         if(t.estado==='bloqueada')throw Error('Tarefa bloqueada. Nenhum despacho.');
         saida = t.duplicada ? `tarefa ${t.id} já estava em andamento` : `tarefa criada: ${t.id}`;
       } else if(ac.tipo==="lembrete"){

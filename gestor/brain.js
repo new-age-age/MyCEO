@@ -17,7 +17,7 @@ import { selectSkills, loadSkill } from "./skills.js";
 import { streamChat, complete, vozLocalAtiva, responderVozLocal, usarModeloLocalNoChat, selecionarFerramentaLocal } from "./llm.js";
 import { voicePcAction, releaseVoiceModel } from "./local-voice.js";
 import { allToolDefs, execTool, executeApproval, escopoRotina } from "./tools.js";
-import { activeTasks, cancelAll } from "./tasks.js";
+import { activeTasks, cancelAll, soLeitura } from "./tasks.js";
 import { resumoCapacidades } from "./capacidades.js";
 import { listApprovals, markApproval, setEmergency, emergencyActive, bus } from "./permissions.js";
 
@@ -169,13 +169,13 @@ export function exigeFerramenta(texto) {
 // fuso, recorrência, datas e a presença de todos os dados obrigatórios.
 function intencaoAgenda(texto) {
   const t=norm(texto).normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
-  const contexto=/\b(?:automac(?:ao|oes)|agend\w*|recorrente|repeti\w*|programar|programe|(?:todo|toda|cada) (?:dia|semana|mes|ano|hora|noite|manha|tarde)|daqui a \d+ (?:min\w*|h\w*|dias?)|(?:amanha|diariamente|(?:tod[ao] |cada )?(?:domingo|segunda|terca|quarta|quinta|sexta|sabado)(?:-feira)?) as? \d+(?:h\d{0,2})?)\b/.test(t);
+  const contexto=/\b(?:automac(?:ao|oes)|agend\w*|(?:revisao|analise|pesquisa|relatorio|rotina) diari[ao]|recorrente|repeti\w*|programar|programe|(?:todo|toda|cada) (?:dia|semana|mes|ano|hora|noite|manha|tarde)|daqui a \d+ (?:min\w*|h\w*|dias?)|(?:amanha|diariamente|(?:tod[ao] |cada )?(?:domingo|segunda|terca|quarta|quinta|sexta|sabado)(?:-feira)?) as? \d+(?:h\d{0,2})?)\b/.test(t);
   if(!contexto)return 'outra';
   if(/\b(?:nao|nunca|sem|cancele|cancelar|remova|apague|desative|pare|suspenda|quais|explique|explicar|como|por que|o que)\b/.test(t)) return 'sem_criacao';
   if(/^(?:liste|listar|mostre) (?:as |minhas )?(?:automacoes|agendas)\b/.test(t))return 'sem_criacao';
   const inicio=t.replace(/^(?:por favor,? )?/,'')
     .replace(/^(?:(?:todo|toda|cada) \w+(?:-feira)?|amanha|diariamente|(?:domingo|segunda|terca|quarta|quinta|sexta|sabado)(?:-feira)?|daqui a \d+ (?:min\w*|h\w*|dias?))(?: as? \d+(?:h\d{0,2}|:\d{2})?)?,? +/,'');
-  if(/^(?:(?:eu )?(?:quero |preciso |pode ))?(?:agende|agendar|programe|programar|crie|criar|configure|configurar|repita|repetir|lembre|me lembre|envie|prepare|gere|verifique|revise|rode|execute|avise|me avise|registre|faca|liste|mostre|listar)\b/.test(inicio))return 'criar';
+  if(/^(?:(?:eu )?(?:quero |preciso |pode ))?(?:agende|agendar|programe|programar|crie|criar|configure|configurar|repita|repetir|lembre|me lembre|envie|prepare|gere|verifique|revise|analise|pesquise|investigue|rode|execute|avise|me avise|registre|faca|liste|mostre|listar)\b/.test(inicio))return 'criar';
   return 'incerta';
 }
 export function pedeAgendamento(texto) {return intencaoAgenda(texto)==='criar'}
@@ -698,6 +698,9 @@ export async function consolidate() {
 // Eventos do sistema entram na conversa principal (o Gestor fica sabendo)
 bus.on("task_done", t => {
   mem.addMessage(mem.MAIN,"evento", `Tarefa ${t.id} "${t.titulo}" terminou: ${String(t.estado??'desconhecido').toUpperCase()} — ${String(t.veredito??'sem veredito').slice(0,300)}`);
+  // o relatório entra como fala do Gestor: a tela do chat não mostra eventos
+  if(soLeitura(t)&&t.estado==='nao_confirmada'&&t.resultado)
+    mem.addMessage(mem.MAIN,"assistant", `Relatório: ${t.titulo}\n\n${t.resultado.replace(/^CHECKPOINT:.*$\n?/gm,'').trim()}`,{tarefa:t.id});
   if(!t.veredito) return;
   // tarefa que já falhou e agora foi verificada/aprovada → aprendizado permanente
   try {

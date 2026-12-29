@@ -20,6 +20,7 @@ export const CATEGORIAS = {
   processos:      { nome: "Encerrar processos", padrao: "perguntar" },
   interface:      { nome: "Controlar mouse, teclado e ver a tela", padrao: "auto" },
   executores:     { nome: "Enviar tarefas ao Claude Code / Codex", padrao: "auto" },
+  executores_alteracao: { nome: "Claude Code / Codex: alterar arquivos e rodar comandos", padrao: "perguntar" },
   automacoes:     { nome: "Criar e alterar automações", padrao: "auto" },
   instalacao:     { nome: "Instalar ferramentas", padrao: "perguntar" },
   exclusao:       { nome: "Excluir arquivos (vai para a Lixeira)", padrao: "perguntar", sempre: true },
