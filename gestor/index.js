@@ -62,7 +62,7 @@ export function mountGestor(app, server, { config, auth }) {
   // (GESTOR_SEM_MONITOR=1): em 29/11 uma cópia da produção subiu e executou a
   // automação "Monitoramento Stickers LINE" de hora em hora, em paralelo.
   if (!process.env.GESTOR_SEM_MONITOR) startScheduler();
-  if (!process.env.GESTOR_SEM_MONITOR) setInterval(()=>manterMemoria().catch(e=>audit("gestor","fila_memoria_erro",e.message,"erro")),60000).unref();
+  if (!process.env.GESTOR_SEM_MONITOR) setInterval(()=>{if(!voiceEngineState().sessao)manterMemoria().catch(e=>audit("gestor","fila_memoria_erro",e.message,"erro"))},60000).unref(); // na ligação, o modelo fica só para a conversa
   if (!process.env.GESTOR_SEM_MONITOR) iniciarMonitor();
   if (!process.env.GESTOR_SEM_MONITOR) iniciarMonitorEventos();
   if (!process.env.GESTOR_SEM_MONITOR) iniciarSupervisorPlano();

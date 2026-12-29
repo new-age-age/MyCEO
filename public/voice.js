@@ -161,6 +161,7 @@
     if (!ativo || ws) return;
     clearTimeout(reconectar);
     pronto = false;
+    stopEpoch = 0; epochAtual = 0; // o PC recomeça a contagem a cada conexão
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     ws = new WebSocket(`${proto}//${location.host}/ws/voz`);
     const socket = ws;
@@ -187,7 +188,7 @@
         case "partial": mostrarUser(m.text, true); break;
         case "user": mostrarUser(m.text, false); botTexto = ""; mostrarBot(""); $("liveSkills").textContent = ""; break;
         case "assistant_delta": botTexto += m.text; mostrarBot(botTexto); break;
-        case "idle_end": parar(true); $("homeSub").textContent="Conversa encerrada após um minuto de silêncio.";break;
+        case "idle_end": parar(true); $("homeSub").textContent="Conversa encerrada após cinco minutos de silêncio.";break;
         case "assistant_done": if(m.ferramentas?.some(f=>f.nome==="especialista"))window.dispatchEvent(new Event("jays-perfis")); if (m.text && !botTexto) mostrarBot(m.text); break;
         case "skills": $("liveSkills").textContent = "Competências: " + m.skills.join(" · "); break;
         case "say": falarNavegador(m.epoch, m.text); break;

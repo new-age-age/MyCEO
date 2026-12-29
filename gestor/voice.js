@@ -1,4 +1,4 @@
-import {controleDoDispositivo} from './permissions.js';
+import {controleDoDispositivo,listApprovals} from './permissions.js';
 // ============================================================
 // Gestor — conversa por voz em tempo real (pipeline em cascata, como o OpenLive)
 // celular (mic, cancelamento de eco/ruído do aparelho) ⇄ WebSocket ⇄ PC
@@ -13,10 +13,12 @@ import path from "path";
 import { fileURLToPath } from "url";
 import { WebSocketServer } from "ws";
 import { gestorTurn, consolidate } from "./brain.js";
-import { aquecerModeloVoz } from "./llm.js";
+import { aquecerConversa } from "./dialogo.js";
+import { MAIN, addMessage } from "./memory.js";
+import { soLeitura } from "./tasks.js";
 import { releaseVoiceModel } from "./local-voice.js";
 import { bus } from "./permissions.js";
-import { audit } from "./db.js";
+import { audit, db, now } from "./db.js";
 
 const require = createRequire(import.meta.url);
 const sherpa = require("sherpa-onnx-node");
@@ -162,7 +164,7 @@ function limparBordas(pcm, sr) {
 function cortarFrase(buf, primeira) {
   const re = /([.!?…]+["')\]]?\s+|\n+|[:;]\s+)/g;
   let m, corte = -1;
-  while ((m = re.exec(buf))) { if (m.index + m[0].length >= (primeira ? 12 : 28)) { corte = m.index + m[0].length; break; } }
+  while ((m = re.exec(buf))) { if (m.index + m[0].length >= (primeira ? 4 : 28)) { corte = m.index + m[0].length; break; } }
   if (corte >= 0) return corte;
   // sem fim de frase ainda: corta numa vírgula (cedo na 1ª frase, para começar a falar logo)
   const minVirg = primeira ? 25 : 60;
@@ -180,6 +182,27 @@ function pareceEco(parcial, falado) {
   const f = new Set(norm(falado));
   const comuns = p.filter(w => f.has(w)).length;
   return comuns / p.length >= 0.6;
+}
+
+// ---------- O que o Gestor conta por conta própria ----------
+const DESFECHOS = "'concluida','nao_confirmada','falhou'";
+function contarTarefa(t) {
+  const nome = String(t.titulo).slice(0, 80);
+  if (t.estado === "concluida") return `a tarefa ${nome} foi concluída e verificada`;
+  if (t.estado === "nao_confirmada") return soLeitura(t) ? `o relatório ${nome} ficou pronto` : `a tarefa ${nome} terminou, mas sem confirmação`;
+  return `a tarefa ${nome} terminou com problema`;
+}
+// Ao atender: novidades desde a última ligação. Vazio quando é só uma reconexão.
+export function saudacao() {
+  const fim = db.prepare("SELECT max(quando) q FROM audit WHERE acao='sessao_voz_fim'").get().q || 0;
+  if (now() - fim < 60000) return { texto: "", novidade: false };
+  const feitas = db.prepare(`SELECT * FROM tasks WHERE estado IN (${DESFECHOS}) AND finalizado>? ORDER BY finalizado DESC`).all(Math.max(fim, now() - 86400000));
+  const pendentes = listApprovals().length;
+  const partes = ["Oi, aqui é o Gestor."];
+  if (feitas.length) partes.push(`Desde a última ligação, ${contarTarefa(feitas[0])}${feitas.length > 1 ? `, e mais ${feitas.length - 1} ${feitas.length > 2 ? "terminaram" : "terminou"}` : ""}.`);
+  if (pendentes) partes.push(pendentes > 1 ? `Há ${pendentes} autorizações esperando você na tela.` : "Há uma autorização esperando você na tela.");
+  partes.push("Pode falar.");
+  return { texto: partes.join(" "), novidade: partes.length > 2 };
 }
 
 // ---------- Sessão ----------
@@ -212,7 +235,9 @@ class VoiceSession {
     this.started = true;
     this.setState("preparando");
     const t0 = Date.now();
-    aquecerModeloVoz().catch(()=>{});
+    const oi = saudacao();
+    if (oi.novidade) addMessage(MAIN, "assistant", oi.texto, { canal: "voz", aviso: true });
+    aquecerConversa(MAIN).catch(()=>{});
     try { await prepararComLimite(); } catch (e) { this.send({ type: "error", error: "Falha ao carregar a voz: " + e.message }); this.setState("ouvindo"); return; }
     if (this.closed) return;
     asrWorker.postMessage({ type: "reset" });
@@ -220,6 +245,16 @@ class VoiceSession {
     this.ultimaAtividade=Date.now();
     this.send({ type: "ready", ms: Date.now() - t0 });
     this.setState("ouvindo");
+    if (oi.texto) this.anunciar(oi.texto);
+  }
+
+  // fala por iniciativa própria (saudação e avisos); a pessoa pode interromper como em qualquer resposta
+  anunciar(texto, tela = texto) {
+    const epoch = ++this.epoch;
+    this.ultimaAtividade = Date.now();
+    this.falandoTexto = ""; this.metr = {};
+    this.send({ type: "notice", text: tela });
+    for (const f of texto.split(/(?<=[.!?])\s+/)) this.falar(f, epoch);
   }
 
   audio(buf) {
@@ -378,18 +413,24 @@ class VoiceSession {
   }
 
   handleBus(tipo, d) {
-    if (tipo === "task") this.avisos.push(d.estado === "concluida" ? `Aviso: a tarefa ${d.titulo} foi concluída e verificada.` : `Aviso: a tarefa ${d.titulo} terminou com problema. ${String(d.veredito || "").replace(/^REPROVADO:\s*/, "").slice(0, 140)}`);
-    if (tipo === "approval") this.send({ type: "approval", ...d });
+    if (tipo === "task") {
+      const fala = `Aviso: ${contarTarefa(d)}.`;
+      this.avisos.push({ fala, tela: d.estado === "falhou" ? `${fala} ${String(d.veredito || "").replace(/^REPROVADO:\s*/, "").slice(0, 140)}` : fala });
+    }
+    if (tipo === "approval") {
+      this.send({ type: "approval", ...d });
+      // no meio de um pedido, a própria resposta já fala da autorização
+      if (!this.turnCtl) this.avisos.push({ fala: `Preciso da sua autorização: ${String(d.resumo).slice(0, 120)}. Confira na tela.` });
+    }
     if (tipo === "emergencia") this.send({ type: "emergencia", ativa: d });
   }
   falarAvisos() {
-    if (this.started && !this.ocupado() && this.state==="ouvindo" && Date.now()-this.ultimaAtividade>60000){this.send({type:"idle_end"});this.close("silencio");this.ws.close(1000);return;}
+    if (this.started && !this.ocupado() && this.state==="ouvindo" && Date.now()-this.ultimaAtividade>300000){this.send({type:"idle_end"});this.close("silencio");this.ws.close(1000);return;}
     if (!this.avisos.length || this.ocupado() || this.state !== "ouvindo") return;
     if (Date.now() - this.ultimaAtividade < 2500) return;
-    const a = this.avisos.shift();
-    const epoch = ++this.epoch;
-    this.send({ type: "notice", text: a });
-    // Avisos operacionais ficam na tela, sem interromper a conversa.
+    const { fala, tela } = this.avisos.shift();
+    addMessage(MAIN, "assistant", fala, { canal: "voz", aviso: true });
+    this.anunciar(fala, tela);
   }
 
   close(motivo = "fim") {
